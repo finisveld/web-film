@@ -1,10 +1,16 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { closeSync, openSync, readSync, statSync, writeSync } from 'node:fs'
-import { computeFaststartReserve, patchFaststartHeader } from 'seek2mp4'
+import { closeSync, openSync, readSync, statSync, writeSync, rmSync, writeFileSync } from 'node:fs'
 import type { Block, Film } from './plan.js'
 
-type Segment = Parameters<typeof patchFaststartHeader>[0]['segments'][number]
+interface Segment {
+  sps: Buffer
+  pps: Buffer
+  mdatBytes: number
+  sampleSizes: number[]
+  syncSamples: number[]
+  displayOrder?: number[]
+}
 export interface Piece {
   file: string
   checksum?: string
@@ -171,12 +177,66 @@ export function payload(piece: Piece) {
   return data
 }
 
-export function assemble(file: string, film: Film, pieces: Piece[]) {
+/** The native path uses FFmpeg alone. With B frames disabled, PTS equals DTS. */
+function remux(file: string, film: Film, pieces: Piece[], frames: number) {
+  const tmp = file + '.h264'
+  const fd = openSync(tmp, 'wx')
+  try {
+    try {
+      const { sps, pps } = pieces[0]!.meta
+      const marker = Buffer.of(0, 0, 0, 1)
+      writeFileSync(fd, Buffer.concat([marker, sps, marker, pps]))
+      for (const piece of pieces) {
+        if (piece.meta.displayOrder) throw new Incompatible('Native blocks require zero reorder depth')
+        const data = payload(piece)
+        for (let p = 0; p < data.length; ) {
+          if (data.length - p < 5) throw new Incompatible('Truncated AVC block')
+          const size = data.readUInt32BE(p)
+          if (!size || size + 4 > data.length - p) throw new Incompatible('Invalid AVC block')
+          data.writeUInt32BE(1, p)
+          p += size + 4
+        }
+        writeFileSync(fd, data)
+      }
+    } finally {
+      closeSync(fd)
+    }
+    execFileSync(
+      'ffmpeg',
+      [
+        '-nostdin',
+        '-v',
+        'error',
+        '-xerror',
+        '-n',
+        '-f',
+        'h264',
+        '-r',
+        String(film.fps),
+        '-i',
+        tmp,
+        '-c:v',
+        'copy',
+        '-movflags',
+        '+faststart',
+        file,
+      ],
+      { windowsHide: true }
+    )
+    inspect(file, film, frames)
+  } finally {
+    rmSync(tmp, { force: true })
+  }
+}
+
+export async function assemble(file: string, film: Film, pieces: Piece[]) {
   const segments = pieces.map((p) => p.meta)
   const ref = segments[0]!
   if (segments.some((s) => !s.sps.equals(ref.sps) || !s.pps.equals(ref.pps)))
     throw new Incompatible('Mixed AVC parameter sets')
   const frames = segments.reduce((n, s) => n + s.sampleSizes.length, 0)
+  if (film.backend === 'canvas') return remux(file, film, pieces, frames)
+  const { computeFaststartReserve, patchFaststartHeader } = await import('seek2mp4')
   const reserveBytes = computeFaststartReserve({
     totalFrames: frames,
     segmentCount: pieces.length,
@@ -213,15 +273,35 @@ export function assemble(file: string, film: Film, pieces: Piece[]) {
   inspect(file, film, frames)
 }
 
-export function decodeFrame(video: string, png: string) {
+export function decodeFrame(video: string, png: string, frame = 0) {
   execFileSync(
     'ffmpeg',
-    ['-nostdin', '-v', 'error', '-xerror', '-i', video, '-frames:v', '1', '-update', '1', png],
+    [
+      '-nostdin',
+      '-v',
+      'error',
+      '-xerror',
+      '-i',
+      video,
+      '-vf',
+      'select=eq(n\\,' + frame + ')',
+      '-frames:v',
+      '1',
+      '-update',
+      '1',
+      png,
+    ],
     { windowsHide: true }
   )
 }
 
-export function compare(reference: string, candidate: string, frames: number, start: number) {
+export function compare(
+  reference: string,
+  candidate: string,
+  frames: number,
+  start: number,
+  onDifference?: (frame: number) => void
+) {
   const output = execFileSync(
     'ffmpeg',
     [
@@ -250,6 +330,7 @@ export function compare(reference: string, candidate: string, frames: number, st
   for (const [i, line] of lines.entries()) {
     if (!line.includes('psnr_avg:inf')) {
       different++
+      onDifference?.(start + i)
       if (first.length < 12) first.push(start + i)
     }
   }

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { snapshot, remember, recall, cachePath } from '../dist/cache.js'
+import { snapshot } from '../dist/cache.js'
+import { CacheStore, objectPath, storage } from '../dist/store.js'
+import { compileProject, clip } from '../dist/index.js'
 import { plan } from '../dist/index.js'
 
 function workspace(t) {
@@ -11,6 +13,16 @@ function workspace(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
+
+test('a dynamic module cannot bypass the scene graph', (t) => {
+  const dir = workspace(t)
+  writeFileSync(join(dir, 'dynamic.js'), 'export function draw({data}){return import(data.module)}')
+  const scene = { id: 'state', entry: 'dynamic.js', duration: 1 }
+  assert.throws(
+    () => compileProject({ width: 160, height: 90, clips: [clip(scene)] }, dir),
+    /Unresolved scene dependency/
+  )
+})
 
 test('a local change invalidates both joins, a shared input invalidates every shot', (t) => {
   const dir = workspace(t)
@@ -50,13 +62,89 @@ test('a truncated or corrupted cache record is a miss', (t) => {
   const key = 'f'.repeat(64)
   const file = join(dir, 'data')
   writeFileSync(file, 'xy')
-  remember(dir, key, {
-    file,
-    offset: 0,
-    meta: { sps: Buffer.of(7), pps: Buffer.of(8), sampleSizes: [2], syncSamples: [1], mdatBytes: 2 },
-  })
-  assert.equal(recall(dir, key, 1).meta.mdatBytes, 2)
-  assert.equal(recall(dir, key, 2), undefined)
-  writeFileSync(cachePath(dir, key), 'incomplete')
-  assert.equal(recall(dir, key, 1), undefined)
+  const store = new CacheStore(dir)
+  try {
+    const id = store.put(key, {
+      file,
+      offset: 0,
+      meta: { sps: Buffer.of(7), pps: Buffer.of(8), sampleSizes: [2], syncSamples: [1], mdatBytes: 2 },
+    })
+    assert.equal(store.lookup(key, 1).piece.meta.mdatBytes, 2)
+    assert.equal(store.lookup(key, 2), undefined)
+    writeFileSync(objectPath(dir, id), 'incomplete')
+    assert.equal(store.lookup(key, 1), undefined)
+    assert.equal(store.stats().objects, 0)
+  } finally {
+    store.close()
+  }
+})
+test('storage is content-addressed, protected by leases and pins, and has a disk reserve', (t) => {
+  const dir = workspace(t)
+  const file = join(dir, 'sample')
+  writeFileSync(file, 'ab')
+  const options = { ...storage(dir), minFreeBytes: 0 }
+  const store = new CacheStore(options)
+  const other = new CacheStore(options)
+  try {
+    const piece = {
+      file,
+      offset: 0,
+      meta: { sps: Buffer.of(7), pps: Buffer.of(8), sampleSizes: [2], syncSamples: [1], mdatBytes: 2 },
+    }
+    assert.ok(store.claim('a'))
+    assert.equal(other.claim('a'), false)
+    const id = store.put('a', piece)
+    assert.equal(store.put('b', piece), id)
+    assert.equal(other.stats().objects, 1)
+    assert.equal(other.prune(0, false).removed, 0)
+    const { id: manifest } = store.publish({
+      identity: { scope: 'test', version: 2, full: 'test' },
+      references: [{ action: 'a', object: id, start: 0, end: 1 }],
+    })
+    store.pin(manifest)
+    store.close()
+    assert.equal(other.prune(0, false).removed, 0)
+    other.db.exec('DELETE FROM actions')
+    assert.equal(other.recover(manifest).restored, 1)
+    assert.ok(other.has('a', 1))
+    other.pin(manifest, false)
+    assert.equal(other.prune(0, true).removed, 1)
+    assert.equal(other.stats().objects, 1)
+    assert.equal(other.prune(0, false).removed, 1)
+    assert.equal(other.stats().actions, 0)
+    const limited = new CacheStore({ ...options, minFreeBytes: Number.MAX_SAFE_INTEGER })
+    try {
+      assert.throws(() => limited.put('c', piece), /Insufficient/)
+    } finally {
+      limited.close()
+    }
+  } finally {
+    store.close()
+    other.close()
+  }
+})
+test('transitive imports, local clocks, repositioning and sound-only revisions have distinct invalidation scopes', (t) => {
+  const dir = workspace(t)
+  writeFileSync(join(dir, 'number.js'), 'export const value=1')
+  writeFileSync(join(dir, 'a.js'), "import {value} from './number.js';export function draw(){return value}")
+  writeFileSync(join(dir, 'b.js'), 'export function draw(){}')
+  const a = { id: 'first', entry: 'a.js', duration: 4 }
+  const b = { id: 'second', entry: 'b.js', duration: 2 }
+  function keys(clips, audio = 'mix.wav') {
+    const film = compileProject({ clips, width: 160, height: 90, finish: { audio } }, dir)
+    const before = snapshot(film, dir, {})
+    return plan(film).blocks.map(before.key)
+  }
+  const base = keys([clip(a), clip(b)])
+  assert.deepEqual(keys([clip(b), clip(a)]), [base[2], base[0], base[1]])
+  assert.deepEqual(keys([clip(a), clip(b)], 'new.wav'), base)
+  assert.notEqual(keys([clip({ ...b, duration: { ticks: 119, rate: 60 } }), clip(a)])[1], base[0])
+  assert.notEqual(keys([clip(a, { rate: 2 })])[0], base[0])
+  const title = keys([clip(a, { data: 'caption' }), clip(b)])
+  assert.equal(title[2], base[2])
+  assert.notEqual(title[0], base[0])
+  writeFileSync(join(dir, 'number.js'), 'export const value=3')
+  const changed = keys([clip(a), clip(b)])
+  assert.equal(changed[2], base[2])
+  assert.notEqual(changed[0], base[0])
 })

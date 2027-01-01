@@ -1,0 +1,4 @@
+interface:
+  display_name: "Web Film"
+  short_description: "Plan, render and verify local web and Canvas films"
+  default_prompt: "Use $web-film to inspect changed shots, verify exact frames and prepare a checked local screening."

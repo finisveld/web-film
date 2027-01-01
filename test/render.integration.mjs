@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { copyFileSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { compare, openSession, render } from '../dist/index.js'
+import { compare, openSession, render, frames, compileProject, clip } from '../dist/index.js'
 import config from '../examples/clock/web-film.config.mjs'
 
 process.env.SEEK2MP4_GPU_RASTER = '0'
@@ -15,7 +15,12 @@ function setup(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   copyFileSync(original, join(dir, 'index.html'))
   const film = config({ quality: 'preview' })
-  const opts = { dir, quality: 'preview', encoder: process.env.WEB_FILM_TEST_ENCODER || 'auto' }
+  const opts = {
+    dir,
+    cache: join(dir, 'cache'),
+    quality: 'preview',
+    encoder: process.env.WEB_FILM_TEST_ENCODER || 'auto',
+  }
   return { dir, film, opts }
 }
 
@@ -41,6 +46,31 @@ test('render, compare every frame, seek and reconstruct a verified movie from ca
   assert.equal(hit.encodedFrames, 0)
   assert.equal(hit.cachedFrames, 150)
   assert.ok(compare(output, cached, 270, 0).exact)
+  const samples = await frames(film, { frames: [0, 179, 180, 209, 269], folder: join(dir, 'frames') }, opts)
+  assert.ok(samples.results.every((r) => r.cached && r.encodedFrames === 0))
+  for (const { frame, output } of samples.results) {
+    const expected = execFileSync(
+      'ffmpeg',
+      [
+        '-nostdin',
+        '-v',
+        'error',
+        '-i',
+        cached,
+        '-vf',
+        'select=eq(n\\,' + frame + ')',
+        '-frames:v',
+        '1',
+        '-c:v',
+        'png',
+        '-f',
+        'image2pipe',
+        '-',
+      ],
+      { windowsHide: true }
+    )
+    assert.ok(expected.equals(readFileSync(output)), 'sample ' + frame)
+  }
   const last = readFileSync(cached)
   await assert.rejects(render(film, { output: cached, shot: 'missing' }, opts))
   assert.ok(last.equals(readFileSync(cached)))
@@ -58,6 +88,13 @@ test('an incorrect hold is detected and the dense video survives', async (t) => 
   const dense = join(dir, 'dense.mp4')
   await render(film, { output: dense, dense: true }, opts)
   assert.ok(compare(output, dense, 270, 0).exact)
+  const protectedJob = await render(film, { output: join(dir, 'again.mp4') }, opts)
+  assert.match(protectedJob.fallback, /dense/)
+  assert.equal(protectedJob.cachedFrames, 0)
+  film.holds = [{ start: 0, end: 180 }]
+  const corrected = await render(film, { output: join(dir, 'corrected.mp4'), check: true }, opts)
+  assert.equal(corrected.comparison?.exact, true)
+  assert.ok(corrected.manifest)
 })
 
 test('a local drawing edit invalidates both transitions and leaves distant shots cached', async (t) => {
@@ -125,4 +162,64 @@ test('fractional and triple scale transforms cover every decoded corner', async 
       ['100', '010', '110', '001']
     )
   }
+})
+
+test('compiled browser scenes support a repeated placement, trim and a partial proof', async (t) => {
+  const { dir, opts } = setup(t)
+  writeFileSync(
+    join(dir, 'scene.ts'),
+    "export function draw({canvas,time,data}){ const c=canvas.getContext('2d');c.fillStyle='rgb('+data+',15,50)';c.fillRect(0,0,320,180);c.fillStyle='white';c.fillRect(Math.floor(time*40),30,60,120) }"
+  )
+  const scene = { id: 'walk', entry: 'scene.ts', duration: 2.5, data: 70 }
+  const film = compileProject(
+    {
+      width: 320,
+      height: 180,
+      clips: [clip(scene), clip(scene, { id: 'again' }), clip(scene, { id: 'trim', trim: 1 })],
+    },
+    dir
+  )
+  const full = await render(film, { output: join(dir, 'scenes.mp4'), check: true }, opts)
+  assert.equal(full.comparison?.exact, true, JSON.stringify(full))
+  assert.equal(full.duplicateFrames, 75)
+  const partial = await render(
+    film,
+    { from: 6, to: 171, output: join(dir, 'partial.mp4'), check: true },
+    opts
+  )
+  assert.equal(partial.outputFrames, 165)
+  assert.equal(partial.comparison?.exact, true, JSON.stringify(partial))
+  assert.ok(partial.cachedFrames >= 60)
+})
+
+test('a mounted page follows new schedules across forward, reverse and repeated jobs', async (t) => {
+  const { dir, film, opts } = setup(t)
+  const session = openSession(film, { ...opts, batchSize: 1 })
+  const paths = []
+  try {
+    for (const [i, from] of [120, 180, 0, 180, 240, 212, 240, 212].entries()) {
+      const output = join(dir, 'warm-' + i + '.mp4')
+      const r = await session.render({
+        from,
+        to: from + (from === 240 ? 30 : from === 212 ? 17 : 60),
+        output,
+        incremental: false,
+      })
+      assert.equal(r.runs[0].reusedPage, i > 0)
+      paths.push(output)
+    }
+  } finally {
+    await session.close()
+  }
+  assert.ok(compare(paths[0], paths[2], 60, 0).exact)
+  assert.ok(compare(paths[1], paths[3], 60, 180).exact)
+  assert.ok(compare(paths[4], paths[6], 30, 240).exact)
+  assert.ok(compare(paths[5], paths[7], 17, 212).exact)
+  assert.equal(compare(paths[0], paths[1], 60, 0).exact, false)
+  const checked = await render(
+    film,
+    { output: join(dir, 'two.mp4'), check: true, incremental: false },
+    { ...opts, batchSize: 1 }
+  )
+  assert.ok(checked.comparison?.exact)
 })

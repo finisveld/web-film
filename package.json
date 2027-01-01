@@ -1,11 +1,11 @@
 {
   "name": "@finisveld/web-film",
-  "version": "0.1.0",
-  "description": "Render a seekable web page to a repeatable film with shot previews and encoded segment reuse.",
+  "version": "0.2.0",
+  "description": "Local-first scene timelines, incremental H.264 rendering and verified film masters for web and Canvas.",
   "type": "module",
   "license": "MIT",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=22.14.0"
   },
   "bin": {
     "web-film": "./dist/cli.js"
@@ -14,11 +14,29 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime.d.ts",
+      "import": "./dist/runtime.js"
+    },
+    "./story": {
+      "types": "./dist/story.d.ts",
+      "import": "./dist/story.js"
+    },
+    "./canvas": {
+      "types": "./dist/canvas.d.ts",
+      "import": "./dist/canvas.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "import": "./dist/browser.js"
     }
   },
   "files": [
     "dist/*.js",
     "dist/*.d.ts",
+    "skills/web-film/SKILL.md",
+    "skills/web-film/agents/openai.yaml",
     "examples/clock/index.html",
     "examples/clock/web-film.config.mjs",
     "LICENSE",
@@ -26,24 +44,34 @@
   ],
   "scripts": {
     "build": "tsc",
+    "bench": "npm run build && node scripts/bench.mjs",
     "setup": "seek2mp4 setup",
     "test": "npm run build && node --test test/*.test.mjs",
-    "test:render": "npm run build && node --test test/render.integration.mjs",
+    "test:render": "npm run build && node --test --test-concurrency=1 test/*.integration.mjs",
     "prepack": "npm run build",
-    "format": "prettier --write src test examples/clock/web-film.config.mjs",
-    "format:check": "prettier --check src test examples/clock/web-film.config.mjs"
+    "format": "prettier --write src test scripts examples/clock/web-film.config.mjs",
+    "format:check": "prettier --check src test scripts examples/clock/web-film.config.mjs"
   },
   "dependencies": {
-    "seek2mp4": "0.2.12"
+    "esbuild": "0.28.2"
   },
   "devDependencies": {
     "@types/node": "24.19.5",
     "prettier": "3.6.2",
-    "typescript": "6.0.3"
+    "typescript": "6.0.3",
+    "seek2mp4": "0.2.12"
   },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/finisveld/web-film.git"
   },
-  "homepage": "https://github.com/finisveld/web-film"
+  "homepage": "https://github.com/finisveld/web-film",
+  "peerDependencies": {
+    "seek2mp4": "0.2.12"
+  },
+  "peerDependenciesMeta": {
+    "seek2mp4": {
+      "optional": true
+    }
+  }
 }

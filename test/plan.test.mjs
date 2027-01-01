@@ -27,7 +27,7 @@ test('only complete blocks inside one static interval can share a source', () =>
     [0, 0, 0, 180, 240]
   )
   assert.equal(plan(film, { shot: 'tick' }).repeatedFrames, 0)
-  assert.equal(plan(film, { from: 1, to: 177 }).repeatedFrames, 60)
+  assert.equal(plan(film, { from: 1, to: 177 }).repeatedFrames, 0)
   assert.equal(plan(film, {}, 2, true).uniqueFrames, 270)
   assert.equal(plan({ ...film, holds: undefined }).uniqueFrames, 270)
   const split = {
@@ -95,4 +95,14 @@ test('arbitrary durations and clip boundaries preserve the full edit', () => {
       if (b.start !== b.source) assert.equal(b.end - b.start, 60)
     }
   }
+})
+import { validateBatch } from '../dist/contract.js'
+
+test('batch input rejects unknown fields and ambiguous outputs before publishing', () => {
+  const base = { output: 'test.mp4', shot: 'tick' }
+  assert.deepEqual(validateBatch(film, [base]), [base])
+  assert.throws(() => validateBatch(film, [base, { output: 'other.mp4', shots: 'typo' }]), /Unknown field/)
+  assert.throws(() => validateBatch(film, [base, { ...base, output: './test.mp4' }]), /Duplicate output/)
+  assert.throws(() => validateBatch(film, [{ ...base, check: 'true' }]), /Invalid check/)
+  assert.throws(() => validateBatch(film, [{ ...base, output: 'many.png' }]), /single PNG/)
 })

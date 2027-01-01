@@ -4,10 +4,41 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { openSession, plan, type Film, type Job, type Options, type Selection } from './index.js'
+import { manageCache } from './cache-cli.js'
+import {
+  init,
+  contract,
+  validateBatch,
+  frames,
+  summarize,
+  analyze,
+  master,
+  proof,
+  warm,
+  serveStudio,
+  openSession,
+  plan,
+  type Film,
+  type Job,
+  type Options,
+  type Selection,
+} from './index.js'
 
 const help = `web-film <command> [options]
 
+  init <folder> --package <path>  Start a scene project from a pinned .tgz
+  schema                       Print the automation contract and batch JSON Schema
+  status [shot]                Summarize changes without per-block output
+  warm <shot> | --changed      Fill the cache without assembling a movie or advancing proof history
+  frames [shot] --frames 0,9   Extract exact frame PNGs in one session
+  cache stats|configure        See usage or set --cache, --max-gib, --target-gib and --min-free-gib
+  cache explain [shot]         Explain changes, cached frames and new work
+  cache pin|unpin <manifest>   Protect a build from cleanup
+  cache prune|verify           Dry run by default. Use --apply to remove objects
+  cache recover <manifest>     Rebuild verified action references after index loss
+  proof <shot> | --changed     Save a review clip, contact sheet and earlier difference
+  master                       Finish picture with the configured project tracks and checks
+  dev [shot] --port <n>        Local preview, frame stepping and playback
   setup                        Check the Electron runtime, GPU and encoder
   plan                         List shots and whole blocks eligible for reuse
   frame [shot] --at <seconds>  Decode one pose to PNG
@@ -20,6 +51,7 @@ const help = `web-film <command> [options]
   --variant <name>             Edition passed to the config factory
   --shot <id>                  Select a shot by ID
   --from <n> --to <n>          Half-open frame range relative to the selection
+  --frame <n>                  Exact frame for frame (alternative to --at seconds)
   --handles <n>                Extra frames on either side
   --quality preview|master     Config profile (default master)
   --workers <n>                Parallel workers (default 2)
@@ -29,7 +61,12 @@ const help = `web-film <command> [options]
   --raster cpu|gpu|auto         Chromium rasterization (default cpu for repeatable text)
   --qp <n>                     Hardware quantizer (default 11)
   --profile <id>               Additional cache partition
-  --incremental                Cache independent blocks using declared input files
+  --incremental | --no-cache   Declared films cache by default
+  --cache <directory>          Machine-local storage override
+  --reload-page                Reload the complete capture page between batches
+  --batch-size <n>             Checkpoint every n blocks or fewer (default 32)
+  --changes                    Include cache status and affected inputs in a plan
+  --limit <n>                  Maximum shots for status (12), proof or warm (3)
   --dense                      Disable hold reuse and the cache
   --check                      On mismatch deliver the full dense render
   --json                       Machine-readable output`
@@ -48,6 +85,9 @@ function parse() {
       to: str,
       handles: str,
       at: str,
+      package: str,
+      frame: str,
+      frames: str,
       variant: str,
       quality: str,
       workers: str,
@@ -59,6 +99,19 @@ function parse() {
       profile: str,
       jobs: str,
       incremental: flag,
+      'no-cache': flag,
+      changes: flag,
+      changed: flag,
+      limit: str,
+      cache: str,
+      'max-gib': str,
+      'target-gib': str,
+      'min-free-gib': str,
+      'batch-size': str,
+      'reload-page': flag,
+      port: str,
+      apply: flag,
+      'dry-run': flag,
       dense: flag,
       check: flag,
       json: flag,
@@ -73,14 +126,82 @@ function number(value?: string) {
 
 async function main() {
   const { values: v, positionals: args } = parse()
-  const [command, shot] = args
+  let [command, shot, idArg] = args
+  if (!v.help) {
+    if (v.changed && command !== 'proof' && command !== 'warm')
+      throw Error('Use --changed with proof or warm')
+    if (v.changes && command !== 'plan' && command !== 'status') throw Error('Use --changes with plan')
+    if (v.limit !== undefined && !['proof', 'warm', 'status'].includes(command ?? ''))
+      throw Error('Use --limit with proof, warm or status')
+    if (v.jobs && command !== 'batch') throw Error('Use --jobs with batch')
+    if (v.package && command !== 'init') throw Error('Use --package with init')
+    if (command === 'master' && v.quality === 'preview') throw Error('Master requires production quality')
+    if (command === 'frames' && (v.dense || v.check)) throw Error('Use verify to compare a range')
+  }
+  if (command === 'init' && !v.help) {
+    if (idArg) throw Error('Expected one target folder')
+    console.log(JSON.stringify(init(shot ?? '', v.package ?? ''), null, v.json ? 0 : 2))
+    return
+  }
+  if (command === 'schema' && !v.help) {
+    console.log(JSON.stringify(contract, null, v.json ? 0 : 2))
+    return
+  }
+  const compact = command === 'status'
+  if (compact) {
+    command = 'plan'
+    v.changes = true
+  }
+  if (command === 'cache' && !v.help) {
+    if (shot === 'explain') {
+      command = 'plan'
+      shot = idArg
+      v.changes = true
+      args.splice(0, args.length, 'plan', ...(shot ? [shot] : []))
+    } else {
+      if (v.apply && v['dry-run']) throw Error('Choose --apply or --dry-run')
+      const result = manageCache(shot, idArg, {
+        directory: v.cache,
+        maxGiB: number(v['max-gib']),
+        targetGiB: number(v['target-gib']),
+        minFreeGiB: number(v['min-free-gib']),
+        apply: v.apply,
+      })
+      console.log(JSON.stringify(result, null, v.json ? 0 : 2))
+      if ('damaged' in result && result.damaged.length && !v.apply) process.exitCode = 1
+      return
+    }
+  }
+  if (v['no-cache']) {
+    if (v.incremental) throw Error('Choose --incremental or --no-cache')
+    v.incremental = false
+  }
   if (!command || v.help) {
     console.log(help)
     return
   }
-  if (!['plan', 'setup', 'frame', 'render', 'verify', 'batch'].includes(command))
+  if (
+    ![
+      'plan',
+      'setup',
+      'frame',
+      'render',
+      'verify',
+      'batch',
+      'proof',
+      'master',
+      'dev',
+      'frames',
+      'warm',
+    ].includes(command)
+  )
     throw Error('Unknown command. Try --help')
-  if (args.length > 1 && (command !== 'frame' || args.length > 2 || v.shot))
+  if (
+    args.length > 1 &&
+    (!['frame', 'plan', 'proof', 'render', 'verify', 'dev', 'frames', 'warm'].includes(command) ||
+      args.length > 2 ||
+      v.shot)
+  )
     throw Error('Unexpected positional argument')
   if (command === 'setup') {
     const cli = join(dirname(fileURLToPath(import.meta.resolve('seek2mp4'))), 'cli.js')
@@ -97,7 +218,7 @@ async function main() {
   else process.env.SEEK2MP4_GPU_RASTER ??= '0'
   const config = resolve(v.config ?? 'web-film.config.mjs')
   const dir = dirname(config)
-  const quality = v.quality ?? 'master'
+  const quality = v.quality ?? (command === 'dev' ? 'preview' : 'master')
   if (quality !== 'preview' && quality !== 'master') throw Error('Choose preview or master')
   const factory = config.endsWith('.json')
     ? JSON.parse(readFileSync(config, 'utf8'))
@@ -107,6 +228,9 @@ async function main() {
   const opts: Options = {
     dir,
     quality,
+    cache: v.cache,
+    reloadPage: v['reload-page'],
+    batchSize: number(v['batch-size']),
     workers: number(v.workers),
     segmentSeconds: number(v['segment-seconds']),
     encoder: v.encoder as Options['encoder'],
@@ -122,14 +246,84 @@ async function main() {
   }
   if (command === 'frame') {
     if (v.from || v.to || v.handles) throw Error('Use --at with frame')
+    if (v.frame !== undefined && v.at !== undefined) throw Error('Choose --frame or --at')
     const seconds = number(v.at) ?? 0
     if (seconds < 0) throw Error('Negative frame time')
-    selection.from = Math.floor(seconds * film.fps + 1e-9)
+    selection.from = number(v.frame) ?? Math.floor(seconds * film.fps + 1e-9)
     selection.to = selection.from + 1
-  } else if (v.at) throw Error('--at applies only to frame')
+  } else if (v.at !== undefined || v.frame !== undefined) throw Error('--at and --frame apply only to frame')
+  if (v.frames !== undefined && command !== 'frames') throw Error('Use --frames with frames')
+  if (command === 'frames') {
+    if (!v.frames || v.from || v.to || v.handles)
+      throw Error('Use frames --frames 0,10,20 with optional shot')
+    const result = await frames(
+      film,
+      {
+        shot: selection.shot,
+        folder: v.output ?? '.web-film/frames',
+        frames: v.frames.split(',').map((value) => number(value)!),
+        incremental: v.incremental,
+      },
+      opts
+    )
+    console.log(JSON.stringify(result, null, v.json ? 0 : 2))
+    return
+  }
   if (v.dense && command === 'verify') throw Error('Verify needs an optimized candidate')
   if (v.dense && v.incremental) throw Error('Choose either --dense or --incremental')
   const p = plan(film, selection, opts.segmentSeconds, v.dense)
+  if (command === 'dev') {
+    const server = await serveStudio(film, { ...opts, variant: v.variant, port: number(v.port) })
+    const url = server.url + '?frame=' + p.start
+    console.log(
+      v.json
+        ? JSON.stringify({ url, start: p.start, revision: analyze(film, selection, opts).revision })
+        : url
+    )
+    const shutdown = async () => {
+      await server.close()
+    }
+    process.once('SIGINT', shutdown)
+    process.once('SIGTERM', shutdown)
+    return
+  }
+  if (command === 'plan' && v.changes) {
+    const data = analyze(film, selection, opts, v)
+    if (v.json) console.log(JSON.stringify(compact ? summarize(data, number(v.limit)) : data))
+    else {
+      const eta =
+        data.estimate.captureMs === null ? 'unknown' : Math.ceil(data.estimate.captureMs / 1000) + 's'
+      console.log(
+        data.newFrames +
+          ' to encode, ' +
+          data.cachedFrames +
+          ' cached, ' +
+          data.repeatedFrames +
+          ' still, ' +
+          data.duplicateFrames +
+          ' duplicate. Estimated capture ' +
+          eta +
+          ' (' +
+          data.estimate.confidence +
+          ' confidence).'
+      )
+      for (const s of data.shots.filter((s) => !compact || s.changed || s.encode))
+        console.log(
+          s.id +
+            ' [' +
+            s.start +
+            ', ' +
+            s.end +
+            ') ' +
+            s.encode +
+            ' new, ' +
+            s.cached +
+            ' cached, ' +
+            (s.reasons.join(', ') || 'unchanged')
+        )
+    }
+    return
+  }
   if (command === 'plan') {
     const shots = (film.shots ?? [])
       .filter((s) => s.start < p.end && s.end > p.start)
@@ -158,13 +352,55 @@ async function main() {
   if (command === 'batch') {
     if (!v.jobs || v.output || v.shot || v.from || v.to || v.handles)
       throw Error('Use --jobs with per-job selections and output paths')
-    jobs = JSON.parse(readFileSync(v.jobs, 'utf8'))
-    if (!Array.isArray(jobs) || !jobs.length) throw Error('Expected a nonempty array of jobs')
+    jobs = validateBatch(film, JSON.parse(readFileSync(v.jobs, 'utf8')))
   } else if (v.jobs) throw Error('Use batch for --jobs')
   const controller = new AbortController()
   const abort = () => controller.abort()
   process.once('SIGINT', abort)
   process.once('SIGTERM', abort)
+  if (command === 'proof' || command === 'master' || command === 'warm') {
+    try {
+      if (v.dense) throw Error('Use render for dense reference work')
+      if (command === 'warm') {
+        if (v.output || v.from || v.to || v.handles || v.check || v['no-cache'])
+          throw Error('Warm accepts complete shots without output or comparison flags')
+        const result = await warm(
+          film,
+          { shot: selection.shot, changed: v.changed, limit: number(v.limit), signal: controller.signal },
+          opts
+        )
+        console.log(JSON.stringify(result, null, v.json ? 0 : 2))
+        return
+      }
+      if (command === 'master' && (v.shot || v.from || v.to || v.handles))
+        throw Error('Master needs a complete edition')
+      const result =
+        command === 'master'
+          ? await master(
+              film,
+              { output, check: v.check, incremental: v.incremental, signal: controller.signal },
+              opts
+            )
+          : await proof(
+              film,
+              {
+                ...selection,
+                folder: v.output,
+                changed: v.changed,
+                limit: number(v.limit),
+                check: v.check,
+                incremental: v.incremental,
+                signal: controller.signal,
+              },
+              opts
+            )
+      console.log(JSON.stringify(result, null, v.json ? 0 : 2))
+      return
+    } finally {
+      process.off('SIGINT', abort)
+      process.off('SIGTERM', abort)
+    }
+  }
   const session = openSession(film, opts)
   try {
     const results = []
@@ -197,6 +433,15 @@ async function main() {
 }
 main().catch((error) => {
   const message = error instanceof Error ? error.message : String(error)
-  console.error(process.argv.includes('--json') ? JSON.stringify({ error: message }) : message)
+  console.error(
+    process.argv.includes('--json')
+      ? JSON.stringify({
+          schemaVersion: 1,
+          error: message,
+          command: process.argv[2],
+          code: (error as NodeJS.ErrnoException)?.code ?? 'WEB_FILM_ERROR',
+        })
+      : message
+  )
   process.exitCode = 1
 })

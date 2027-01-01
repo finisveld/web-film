@@ -1,15 +1,36 @@
+import { time, type Source } from './runtime.js'
 export interface Span {
   start: number
   end: number
 }
 
 export interface Shot extends Span {
+  /** An isolated scene uses local samples and explicit dependencies. */
+  source?: Source
   id: string
   revision?: string
   inputs?: string[]
 }
 
 export interface Film {
+  /** Browser pages are the compatibility default. Canvas entry exports createSurface. */
+  backend?: 'browser' | 'canvas'
+  /** Logical project identity for relocatable, fully declared inputs. */
+  namespace?: string
+  /** Optional fail-closed production gate for reader previews. */
+  previewOnly?: boolean
+  /** Project-specific defaults shared by status, proof, render and master. */
+  encoding?: { qp?: number }
+  /** A finishing recipe resolved from the same edition. */
+  finish?: import('./finish.js').FinishSpec
+  /** Labels for Studio, which do not affect the picture. */
+  editions?: string[]
+  /** The build graph is checked again before any object is indexed. */
+  compiled?: Record<string, string>
+  player?: string
+  reader?: import('./story.js').MeasuredReader
+  /** Explicit splice. Normal jobs sample the named suffix from the reference reader. */
+  tail?: { start: number; from: number; reference: Film }
   entry: string
   query?: string
   adapter?: string
@@ -37,6 +58,10 @@ export interface Selection {
 
 export interface Block extends Span {
   source: number
+  /** The first complete block of the same hold, even for a clipped request. */
+  origin?: number
+  /** Bounds on the shot clock. A corrected hold has its own validation scope. */
+  hold?: [number, number]
   shots: string[]
 }
 
@@ -77,7 +102,59 @@ export function validate(film: Film) {
     if (width * film.height !== height * film.width) throw Error('Viewport aspect ratio mismatch')
     if (scale && !['zoom', 'transform'].includes(scale)) throw Error('Unknown viewport scale')
   }
-  if (!film.entry || typeof film.entry !== 'string') throw Error('Expected a local HTML entry')
+  if (!film.entry || typeof film.entry !== 'string') throw Error('Expected a local entry')
+  if (film.backend && !['canvas', 'browser'].includes(film.backend)) throw Error('Unknown film backend')
+  if (film.namespace !== undefined && (!film.namespace.trim() || film.namespace.length > 128))
+    throw Error('Invalid project namespace')
+  if (film.reader && (!film.namespace || film.player || film.backend === 'canvas'))
+    throw Error('Measured readers require a browser namespace')
+  if (film.tail) {
+    const { start, from, reference } = film.tail
+    integer(start, 'splice point', 0, film.frameCount - 1)
+    integer(from, 'reference frame', 0, reference.frameCount - 1)
+    if (
+      reference.tail ||
+      reference.backend === 'canvas' ||
+      film.backend === 'canvas' ||
+      reference.player ||
+      film.player ||
+      reference.fps !== film.fps ||
+      reference.width !== film.width ||
+      reference.height !== film.height ||
+      reference.frameCount - from !== film.frameCount - start ||
+      (reference.previewOnly && !film.previewOnly) ||
+      !reference.inputs ||
+      !film.inputs
+    )
+      throw Error('Incompatible reader splice')
+    validate(reference)
+    const shape = (f: Film, at: number) => {
+      if (!f.shots?.some((s) => s.start === at)) throw Error('Splice must begin at a shot boundary')
+      return JSON.stringify([
+        f.shots.filter((s) => s.start >= at).map((s) => [s.id, s.start - at, s.end - at]),
+        f.holds?.filter((s) => s.end > at).map((s) => [Math.max(0, s.start - at), s.end - at]),
+      ])
+    }
+    if (shape(film, start) !== shape(reference, from))
+      throw Error('Reader splice changed shot timing or holds')
+  }
+  if (film.shots?.some((s) => s.source) || film.backend === 'canvas') {
+    let end = 0
+    for (const shot of film.shots ?? []) {
+      const r = shot.source
+      if (
+        shot.start !== end ||
+        !r?.entry ||
+        !r.id ||
+        time(r.duration).ticks <= 0 ||
+        time(r.offset).ticks < 0 ||
+        time(r.rate).ticks <= 0
+      )
+        throw Error('Isolated clips need a continuous timeline and valid source times')
+      end = shot.end
+    }
+    if (end !== film.frameCount) throw Error('The scene timeline must cover the whole film')
+  }
   for (const spans of [film.shots ?? [], film.holds ?? []]) {
     if (!Array.isArray(spans)) throw Error('Expected an array of ranges')
     let end = 0
@@ -125,28 +202,47 @@ export function plan(film: Film, selection: Selection = {}, segmentSeconds = 2, 
   const blocks: Block[] = []
   const holds = dense ? [] : (film.holds ?? [])
   const shots = film.shots ?? []
+  // A named shot always has the same grid in the master and in a proof.
+  // Selecting a subrange clips only the outer blocks. Interior IDRs remain reusable.
   let holdIndex = 0,
-    shotIndex = 0,
     uniqueFrames = 0
-  const first = new Map<number, number>()
-  for (let f = start; f < end; f += blockFrames) {
-    const stop = Math.min(f + blockFrames, end)
-    while (holds[holdIndex] && holds[holdIndex]!.end <= f) holdIndex++
-    while (shots[shotIndex] && shots[shotIndex]!.end <= f) shotIndex++
-    const ids: string[] = []
-    for (let i = shotIndex; shots[i] && shots[i]!.start < stop; i++) ids.push(shots[i]!.id)
-    let source = f
-    const hold = holds[holdIndex]
-    const shot = shots[shotIndex]
-    const contained = !shots.length || (shot && shot.start <= f && shot.end >= stop)
-    if (contained && hold && hold.start <= f && stop <= hold.end && stop - f === blockFrames) {
-      const previous = first.get(holdIndex)
-      if (previous !== undefined && (!shot || previous >= shot.start)) source = previous
-      else first.set(holdIndex, f)
+  function range(left: number, right: number, id?: string) {
+    if (right <= start || left >= end) return
+    const first = new Map<number, number>()
+    const base = left + Math.floor((Math.max(start, left) - left) / blockFrames) * blockFrames
+    for (let slot = base; slot < Math.min(right, end); slot += blockFrames) {
+      const f = Math.max(start, slot)
+      const stop = Math.min(slot + blockFrames, end, right)
+      while (holds[holdIndex] && holds[holdIndex]!.end <= f) holdIndex++
+      const hold = holds[holdIndex]
+      let source = f,
+        origin: number | undefined,
+        bounds: [number, number] | undefined
+      if ((id || !shots.length) && hold && hold.start <= f && stop <= hold.end && stop - f === blockFrames) {
+        bounds = [Math.max(left, hold.start) - left, Math.min(right, hold.end) - left]
+        const canonical = left + Math.max(0, Math.ceil((hold.start - left) / blockFrames)) * blockFrames
+        if (canonical !== f) origin = canonical
+        source = first.get(holdIndex) ?? f
+        first.set(holdIndex, source)
+      }
+      blocks.push({
+        start: f,
+        end: stop,
+        source,
+        ...(origin === undefined ? {} : { origin }),
+        ...(bounds ? { hold: bounds } : {}),
+        shots: id ? [id] : [],
+      })
+      if (source === f) uniqueFrames += stop - f
     }
-    blocks.push({ start: f, end: stop, source, shots: ids })
-    if (source === f) uniqueFrames += stop - f
   }
+  let cursor = 0
+  for (const shot of shots) {
+    if (cursor < shot.start) range(cursor, shot.start)
+    range(shot.start, shot.end, shot.id)
+    cursor = shot.end
+  }
+  if (cursor < film.frameCount) range(cursor, film.frameCount)
   return {
     start,
     end,

@@ -1,36 +1,76 @@
 import { execFileSync } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { arch, hostname, platform, release } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync, existsSync } from 'node:fs'
+import { arch, hostname, platform, release, homedir } from 'node:os'
+import { dirname, join, resolve, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
+import { partitionReader } from './story.js'
 import type { Film, Block } from './plan.js'
-import { payload, type Piece } from './media.js'
 
 const require = createRequire(import.meta.url)
-const backend = dirname(fileURLToPath(import.meta.resolve('seek2mp4')))
-const runtime = [
-  JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version,
-  fileDigest(fileURLToPath(new URL('./page.js', import.meta.url))),
+const local = (path: string) => fileURLToPath(new URL(path, import.meta.url))
+const common = [
   platform(),
   release(),
   arch(),
   hostname(),
   process.version,
-  JSON.parse(readFileSync(join(backend, '../package.json'), 'utf8')).version,
-  JSON.parse(readFileSync(require.resolve('electron/package.json', { paths: [backend] }), 'utf8')).version,
+  ...['runtime', 'page', 'media', 'browser', 'canvas', 'plan', 'cache'].map((name) =>
+    fileDigest(local('./' + name + '.js'))
+  ),
 ]
+const machines = new Map<string, string>()
+
+/** Imported fonts are also ordinary declared files. Include the native font environment. */
+function systemFonts() {
+  const paths =
+    process.platform === 'win32'
+      ? [
+          join(process.env.WINDIR ?? 'C:/Windows', 'Fonts'),
+          join(process.env.LOCALAPPDATA ?? homedir(), 'Microsoft/Windows/Fonts'),
+        ]
+      : [
+          '/Library/Fonts',
+          '/System/Library/Fonts',
+          join(homedir(), 'Library/Fonts'),
+          '/usr/share/fonts',
+          '/usr/local/share/fonts',
+          join(homedir(), '.fonts'),
+          join(homedir(), '.local/share/fonts'),
+        ]
+  const records: string[] = []
+  for (const path of paths)
+    if (existsSync(path)) {
+      try {
+        for (const name of readdirSync(path, { recursive: true, encoding: 'utf8' }).sort()) {
+          if (!/\.(?:ttf|woff2?|ttc|otf|otc|dfont)$/i.test(name)) continue
+          const s = statSync(join(path, name))
+          records.push(path, name, String(s.size), String(s.mtimeMs), String(s.ctimeMs))
+        }
+      } catch {
+        records.push(path, 'unavailable')
+      }
+    }
+  return digest(...records)
+}
+
+function machine(native: boolean) {
+  const id = native ? 'canvas' : 'browser'
+  if (!machines.has(id)) {
+    const backend: string[] = []
+    if (!native) {
+      const path = dirname(fileURLToPath(import.meta.resolve('seek2mp4')))
+      backend.push(
+        fileDigest(join(path, 'index.js')),
+        JSON.parse(readFileSync(require.resolve('electron/package.json', { paths: [path] }), 'utf8')).version
+      )
+    }
+    const ffmpeg = execFileSync('ffmpeg', ['-version'], { windowsHide: true, encoding: 'utf8' })
+    machines.set(id, digest(...common, ffmpeg, gpuProfile(), systemFonts(), ...backend))
+  }
+  return machines.get(id)!
+}
 
 let gpu: string | undefined
 function gpuProfile() {
@@ -54,7 +94,7 @@ export function digest(...parts: (Buffer | string)[]) {
   return hash.digest('hex')
 }
 
-function fileDigest(path: string) {
+export function fileDigest(path: string) {
   const hash = createHash('sha256')
   const buf = Buffer.allocUnsafe(1024 * 1024)
   const fd = openSync(path, 'r')
@@ -70,71 +110,207 @@ function fileDigest(path: string) {
   return hash.digest('hex')
 }
 
-/** A revision augments file dependencies. It can never override the actual HTML. */
-export function snapshot(film: Film, dir: string, profile: unknown) {
+export function hash(value: unknown) {
+  return digest(JSON.stringify(value))
+}
+
+export type Evidence = Record<string, string>
+export interface Identity {
+  version: number
+  full: string
+  scope: string
+  base: string
+  profile: string
+  evidence: Evidence
+  scenes: Record<string, Evidence>
+  shots: Record<string, string>
+  positions?: Record<string, [number, number]>
+  order?: string[]
+  holds?: Record<string, string>
+}
+
+/** A revision can only add dependencies. A portable reader always includes its complete HTML. */
+export function snapshot(
+  film: Film,
+  dir: string,
+  profile: unknown
+): {
+  full: string
+  identity: Identity
+  key: (block: Block) => string
+  paths: string[]
+  current: () => boolean
+} {
   const files = new Map<string, string>()
-  function file(name: string) {
-    const path = resolve(dir, name)
+  const name = (path: string) =>
+    film.namespace ? relative(dir, resolve(dir, path)).split(sep).join('/') : resolve(dir, path)
+  function add(group: Evidence, input: string) {
+    const path = resolve(dir, input)
     if (!files.has(path)) files.set(path, fileDigest(path))
-    return [path, files.get(path)]
+    group['file ' + name(path)] = files.get(path)!
   }
-  const { shots = [], holds, inputs = [], ...common } = film
-  const shared = [file(film.entry), ...(film.adapter ? [file(film.adapter)] : []), ...inputs.map(file)]
-  const options = Object.entries(process.env)
-    .filter(([key]) => key.startsWith('SEEK2MP4_'))
-    .sort()
-  const base = digest(JSON.stringify([2, runtime, gpuProfile(), options, common, shared, profile]))
-  const revisions = shots.map((s) => digest(JSON.stringify([s, s.inputs?.map(file)])))
-  const index = new Map(shots.map((s, i) => [s.id, i]))
-  const full = digest(base, JSON.stringify([revisions, holds]))
+  const {
+    shots = [],
+    holds = [],
+    inputs = [],
+    entry,
+    adapter,
+    name: label,
+    finish: _finish,
+    previewOnly: _preview,
+    encoding: _encoding,
+    editions: _editions,
+    frameCount,
+    namespace,
+    compiled,
+    reader,
+    tail,
+    ...visual
+  } = film
+  const regions = reader && partitionReader(readFileSync(resolve(dir, entry), 'utf8'), reader)
+  const isolated = !!shots[0]?.source
+  const environment = () =>
+    film.backend === 'canvas'
+      ? []
+      : Object.entries(process.env)
+          .filter(([k]) => k.startsWith('SEEK2MP4_'))
+          .sort()
+  const options = environment()
+  const worker = hash([machine(film.backend === 'canvas'), options, profile])
+  const scope = hash([
+    namespace ?? resolve(dir),
+    label ?? name(entry),
+    film.width,
+    film.height,
+    film.fps,
+    (profile as { quality?: string })?.quality,
+  ])
+  const evidence: Evidence = {
+    project: hash(namespace ?? resolve(dir)),
+    host: hash([reader ? 'measured' : name(entry), adapter && name(adapter), isolated ? null : frameCount]),
+    'render profile': worker,
+  }
+  for (const [key, value] of Object.entries(visual)) if (value !== undefined) evidence[key] = hash(value)
+  if (regions) {
+    files.set(resolve(dir, entry), reader!.source)
+    evidence['reader shell'] = regions.shell
+    evidence['measured layout'] = hash(reader!.layout)
+  } else add(evidence, entry)
+  for (const input of [...(adapter ? [adapter] : []), ...inputs]) add(evidence, input)
+  const base = hash(evidence)
+  const scenes: Record<string, Evidence> = Object.create(null)
+  const revisions: Record<string, string> = Object.create(null)
+  const index = new Map<string, number>()
+  shots.forEach((shot, i) => {
+    index.set(shot.id, i)
+    const { source, inputs = [], ...rest } = shot
+    const deps: Evidence = (scenes[shot.id] = Object.create(null))
+    if (regions?.locals.has(shot.id)) deps['reader content'] = hash(regions.locals.get(shot.id))
+    if (source) {
+      const { entry, data, ...clock } = source
+      deps['local clock'] = hash([clock, name(entry)])
+      deps['scene data'] = hash([data, shot.revision])
+      add(deps, entry)
+    } else deps['shot clock or revision'] = hash(rest)
+    for (const file of inputs) add(deps, file)
+    revisions[shot.id] = hash(deps)
+  })
+  for (const [file, expected] of Object.entries(compiled ?? {}))
+    if (files.get(resolve(dir, file)) !== expected)
+      throw Error('Compiled inputs changed. Rebuild the project before rendering.')
+  const reference = tail && snapshot(tail.reference, dir, profile)
+  if (reference && tail) {
+    for (const shot of shots)
+      if (shot.start >= tail.start) {
+        scenes[shot.id] = { ...reference.identity.scenes[shot.id], 'source reader': reference.identity.base }
+        revisions[shot.id] = hash(scenes[shot.id])
+      }
+  }
+  const full = hash([
+    base,
+    reader?.source,
+    reference?.full,
+    tail?.start,
+    frameCount,
+    shots.map((s) => [s.id, s.start, s.end, revisions[s.id]]),
+    holds,
+  ])
+  const positions = Object.fromEntries(shots.map((s) => [s.id, [s.start, s.end] as [number, number]]))
+  const holdEvidence = Object.fromEntries(
+    shots.map((s) => [
+      s.id,
+      hash(
+        holds
+          .filter((h) => h.start < s.end && h.end > s.start)
+          .map((h) => [Math.max(h.start, s.start) - s.start, Math.min(s.end, h.end) - s.start])
+      ),
+    ])
+  )
+  const identity: Identity = {
+    positions,
+    order: shots.map((s) => s.id),
+    holds: holdEvidence,
+    version: 2,
+    full,
+    scope,
+    base,
+    profile: worker,
+    evidence,
+    scenes,
+    shots: revisions,
+  }
   function key(block: Block) {
-    // Include both sides of a transition, or conservatively invalidate unowned frames.
-    const deps = new Set<number>()
-    for (const id of block.shots) {
-      const i = index.get(id)!
-      for (const n of [i - 1, i, i + 1]) if (shots[n]) deps.add(n)
+    if (block.origin !== undefined)
+      block = {
+        ...block,
+        start: block.origin,
+        end: block.origin + block.end - block.start,
+        origin: undefined,
+      }
+    if (reference && tail && block.start >= tail.start) {
+      const d = tail.from - tail.start
+      return reference.key({ ...block, start: block.start + d, end: block.end + d, source: block.source + d })
     }
-    const inputs = deps.size ? Array.from(deps, (n) => revisions[n]) : [full]
-    return digest(base, JSON.stringify([block.start, block.end, inputs]))
+    const i = index.get(block.shots[0]!)
+    const length = block.end - block.start
+    if (i === undefined) return hash([full, block.start, length])
+    const shot = shots[i]!
+    if (shot.source) return hash([base, revisions[shot.id], block.start - shot.start, length, block.hold])
+    const neighbors = shots.slice(Math.max(i - 1, 0), i + 2).map((s) => revisions[s.id])
+    return hash([base, block.start, length, neighbors, block.hold])
   }
-  return { full, key, paths: Array.from(files.keys()) }
+  // The session owns a frozen copy of the timeline. Rehash its actual inputs on disk without
+  // reparsing an entire portable and recomputing every scene identity at each checkpoint.
+  const current = () =>
+    JSON.stringify(environment()) === JSON.stringify(options) &&
+    [...files].every(([path, expected]) => fileDigest(path) === expected) &&
+    (!reference || reference.current())
+  return { full, identity, key, current, paths: [...new Set([...files.keys(), ...(reference?.paths ?? [])])] }
 }
 
-export function cachePath(cache: string, key: string) {
-  return join(cache, key.slice(0, 2), key + '.block')
-}
-
-export function remember(cache: string, key: string, piece: Piece) {
-  const file = cachePath(cache, key)
-  mkdirSync(dirname(file), { recursive: true })
-  const tmp = file + '.' + randomUUID()
-  const { sps, pps, ...meta } = piece.meta
-  const header = JSON.stringify({ ...meta, sps: sps.toString('base64'), pps: pps.toString('base64') })
-  const data = payload(piece)
-  const prefix = digest(key, header, data) + '\n' + header + '\n'
-  try {
-    writeFileSync(tmp, Buffer.concat([Buffer.from(prefix), data]), { flag: 'wx' })
-    renameSync(tmp, file)
-  } finally {
-    rmSync(tmp, { force: true })
+export function changes(previous: Identity | undefined, now: Identity, id: string, isolated: boolean) {
+  if (!previous) return ['first build']
+  const reasons: string[] = []
+  function diff(before: Evidence, after: Evidence) {
+    for (const k of new Set([...Object.keys(before), ...Object.keys(after)]))
+      if (before[k] !== after[k]) reasons.push(k)
   }
-}
-
-export function recall(cache: string, key: string, frames: number): Piece | undefined {
-  const file = cachePath(cache, key)
-  if (!existsSync(file)) return
-  const raw = readFileSync(file)
-  const end = raw.indexOf(10, 65)
-  if (end < 66 || raw[64] !== 10) return
-  const header = raw.toString('utf8', 65, end)
-  const data = raw.subarray(end + 1)
-  if (digest(key, header, data) !== raw.toString('ascii', 0, 64)) return
-  const meta = JSON.parse(header)
-  if (meta.sampleSizes.length !== frames || meta.mdatBytes !== data.length) return
-  return {
-    file,
-    offset: end + 1,
-    checksum: createHash('sha256').update(data).digest('hex'),
-    meta: { ...meta, sps: Buffer.from(meta.sps, 'base64'), pps: Buffer.from(meta.pps, 'base64') },
+  diff(previous.evidence, now.evidence)
+  if (!Object.hasOwn(previous.shots, id)) reasons.push('new shot')
+  else {
+    diff(previous.scenes[id]!, now.scenes[id]!)
+    if (previous.holds?.[id] !== now.holds?.[id]) reasons.push('hold ranges')
+    if (isolated && previous.positions?.[id]?.join() !== now.positions?.[id]?.join())
+      reasons.push('placement')
+    if (!isolated) {
+      const keys = now.order ?? Object.keys(now.shots)
+      const i = keys.indexOf(id)
+      const before = previous.order ?? Object.keys(previous.shots)
+      const j = before.indexOf(id)
+      if (before[j - 1] !== keys[i - 1] || before[j + 1] !== keys[i + 1]) reasons.push('neighbor order')
+      for (const k of [keys[i - 1], keys[i + 1]])
+        if (k && previous.shots[k] !== now.shots[k]) reasons.push('neighbor ' + k)
+    }
   }
+  return reasons
 }

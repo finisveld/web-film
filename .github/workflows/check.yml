@@ -14,7 +14,12 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Install FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
       - run: npm ci
       - run: npm run format:check
       - run: npm test
+      - run: node --test test/canvas.integration.mjs
+        env:
+          WEB_FILM_TEST_ENCODER: x264
       - run: npm pack --dry-run

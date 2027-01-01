@@ -21,10 +21,36 @@ test(
       'package.json',
       'README.md',
       'LICENSE',
+      'skills/web-film/SKILL.md',
+      'skills/web-film/agents/openai.yaml',
       'examples/clock/index.html',
       'examples/clock/web-film.config.mjs',
     ]
-    for (const module of ['index', 'cli', 'media', 'cache', 'page', 'plan']) {
+    for (const module of [
+      'index',
+      'cli',
+      'media',
+      'cache',
+      'page',
+      'plan',
+      'runtime',
+      'story',
+      'browser',
+      'canvas',
+      'compiler',
+      'finish',
+      'profile',
+      'proof',
+      'render',
+      'report',
+      'store',
+      'cache-cli',
+      'contract',
+      'studio',
+      'studio-client',
+      'studio-theme',
+      'scaffold',
+    ]) {
       allowed.push('dist/' + module + '.js', 'dist/' + module + '.d.ts')
     }
     assert.deepEqual(names.sort(), allowed.sort())
