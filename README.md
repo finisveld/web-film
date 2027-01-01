@@ -231,6 +231,49 @@ const finish = {
 
 Video is copied into the delivery container. Audio is encoded as 48 kHz AAC and soft captions as mov_text. Stream, duration and chapter checks run before replacement. A matching receipt and identical output digest can satisfy an unchanged request. Editing sound or soft captions reuses picture. Text burned into the image belongs to visual inputs. Story projects with an established narration workflow can request a silent picture from the SDK and keep their existing mix, metadata, subtitle and screening checks.
 
+## Audio timeline
+
+A project can keep `finish.audio` or supply `finish.timeline` for an editable mix. Each occurrence has its own ID, trim, gain, fades, bus and optional group. Two cues can reference the same source file. Change one cue's source or take to replace only that performance. Keep candidate recordings local until reviewed. Preparation, mixing and mastering never call a generator.
+
+```js
+import { sound, duck } from '@finisveld/web-film'
+
+const timeline = {
+  buses: [
+    { id: 'music', level: duck({ at: 2, duration: 0.2, gain: -8 }) },
+    { id: 'sfx', gain: -3 },
+  ],
+  cues: [
+    sound({ id: 'bed', bus: 'music', source: 'bed.wav', at: 0, duration: 6 }),
+    sound({ id: 'page', bus: 'sfx', source: 'turn.wav', at: 1, duration: 0.4 }),
+    sound({
+      id: 'reveal', bus: 'sfx', group: 'ending', at: 2, duration: 0.5,
+      source: 'turn.wav', takes: { quiet: 'soft.wav' }, fadeOut: 0.12,
+    }),
+  ],
+}
+// Set finish: { timeline } in the six-second project.
+```
+
+```sh
+web-film audio list -o .web-film/before.json
+web-film audio inspect reveal
+web-film audio solo reveal
+web-film audio mute sfx
+web-film audio proof ending --handles 30
+web-film audio ab reveal --handles 30 --take reveal=quiet
+web-film audio diff --against .web-film/before.json --take reveal=quiet
+web-film audio mix --mute page -o .web-film/alternate.wav
+```
+
+Use repeated `--solo`, `--mute` and `--take cue=name` overrides for auditions. Solo selects a union. Mutes win. Selectors match cue IDs, buses or groups. Omit the proof target to use `--shot` and picture frame offsets instead. A targeted proof includes other audible tracks. A/B embeds one silent picture and two local WAVs in an offline HTML file. Use A, B and Space. Select up to 120 seconds and 200 MiB of picture. Compare by ear at both joins. To adopt a take set the cue's `take` field in the project. Diff without `--against` compares overrides to the current config. Its conservative ranges use 48 kHz sample frames.
+
+The SDK exports `compileAudio`, `inspectAudio`, `mixAudio`, `proofAudio` and `diffAudio`. All cue times are seconds, rounded at both boundaries to 48 kHz. Fades use squared sine ramps. Gain and outputGain are dB. Pan ranges from −1 to 1. Level envelopes contain [seconds, linear multiplier] pairs on local cue time or absolute bus and master time. Positive drive enables tanh before output gain. An optional cue `process` reads `inputDuration` from `trim`, applies reverse, channel swap, highpass and tempo steps or Rubber Band stretch before taking the requested duration. Provide enough source for the processed cue. Use a local FFmpeg with the selected filters.
+
+The mixer caches processed clips and verified one-second PCM blocks under `.web-film/audio-cache` or the requested cache directory. A moved cue reuses its processed clip. `--no-cache` bypasses reads and writes. Delete the dedicated audio-cache directory between jobs to reclaim space. The general mixer keeps decoded assets and output in memory and writes 16-bit stereo WAV. For long programs use `premix('mix.wav', seconds)` with a 48 kHz stereo PCM WAV. A full matching mix passes through byte for byte. A range reads the selected samples. The input must agree within one video frame. A fractional last frame is padded or trimmed. Use `withAudio(film, prepared => mixAudio(prepared, job, options), options)` with generated `{work}` sources. CLI auditions run the preparation hook automatically. CLI config factories receive `audio: true` for audio commands only.
+
+For narration, feed aligned mono speech and interleaved stereo backing as Float32Array blocks to `mixDialogue(music, voice, options)`. Both use 48 kHz. Pass an absolute sample `start`, optional musicGain and voiceGain in dB, and a linear `musicLevel` function. `dialogueDuck(takes, options)` builds a seekable function from sample intervals, lead, tail, mergeGap, attack, release and a fractional reduction depth. A stereo-linked limiter accepts threshold and knee in linear units. Alternatively use normalizePeak once on a complete program. The result includes float PCM, peak, limited frames and applied scale. Keep the project's voice scheduling, subtitle checks and final encoder.
+
 ## Development
 
 Run `npm test`, `npm run format:check` and `npm run test:render`. Set `WEB_FILM_TEST_ENCODER=x264` or `nvenc` to select an encoder. Run `npm run bench` for three cold and three cached captures per block size. Pass a config, shot, variant, quality, encoder, worker count or batch size through the script arguments. Report setup, capture, cache, mux and validation costs separately. Setup is included in capture. Memory reports describe the Node controller only. Use the operating system for worker and graphics memory.

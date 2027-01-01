@@ -5,6 +5,16 @@ import { pathToFileURL } from 'node:url'
 
 const modules = [
   'index',
+  'audio',
+  'audio-ab',
+  'audio-cache',
+  'audio-cli',
+  'audio-dialogue',
+  'audio-diff',
+  'audio-pcm',
+  'audio-plan',
+  'audio-proof',
+  'audio-source',
   'cli',
   'media',
   'cache',

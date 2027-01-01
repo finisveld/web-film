@@ -19,6 +19,10 @@ Use the pinned consumer CLI. Pin the exact npm version and commit the lockfile. 
 6. Run `render --variant <edition> -o .web-film/picture.mp4 --json` for picture. Repeat the exact command after interruption. Each completed batch is reusable. For a long process use `cache stats --json` or `status --json` to monitor progress. Check that an unchanged repeat reports zero new encodes.
 7. Use the project's narration command for narrated stories. Use `master` for a configured finish recipe. Verify the candidate's streams, chapter marks, subtitle content and sound. Keep the previous checked export. Never request paid synthesis, upload assets or publish work without authorization.
 
+## Review audio
+
+Read `audio list --json` and inspect the target before changing a mix. Use `audio solo <cue>` and `audio mute <cue>` to hear both sides. For picture timing use `audio proof <cue> --handles 30`. Compare a named take or mute with `audio ab <cue> --mute <cue> --handles 30`. Keep candidate media local. For a previous snapshot use `audio list -o .web-film/before.json` before editing, then `audio diff --against .web-film/before.json`. Verify the actual joins and check unaffected PCM. An audition never changes the configured master. Use the project's narration workflow to build required private stems.
+
 ## Maintain reuse
 
 - Use exact ticks for fractional source time. Derive every visible property from the supplied local sample. Seek forward, repeat, then reverse. Keep resource setup in mount or ready. Release handles on dispose.

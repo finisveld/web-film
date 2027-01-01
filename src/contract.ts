@@ -23,6 +23,8 @@ export const contract = {
     render: 'Write a silent MP4 from a shot or an exact frame range',
     verify: 'Compare every decoded frame with a fresh dense reference. Read comparison.first on failure',
     batch: 'Pass an array of jobs to --jobs. Results preserve input order',
+    audio:
+      'list, inspect, solo, mute, mix, proof, ab, diff. Select a cue, group or bus. Overrides --mute, --solo and --take cue=name apply only to this audition. Handles use picture frames.',
     master: 'Finish and validate a complete local candidate from the project recipe',
     cache: 'stats, explain, pin, unpin, verify, prune, configure, recover',
     dev: 'Start a private loopback preview for this variant',

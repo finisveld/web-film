@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { withAudio } from './audio.js'
+import { audioCommand } from './audio-cli.js'
 import { manageCache } from './cache-cli.js'
 import {
   init,
@@ -26,6 +28,13 @@ import {
 
 const help = `web-film <command> [options]
 
+  audio list|inspect [id]     List the timeline or inspect a cue, group or bus
+  audio mix|solo|mute [id]    Write a WAV audition without changing the source
+  audio proof|ab [id]         Write a synced MP4 or a switchable offline A/B comparison
+  audio diff                  Compare overrides or a snapshot saved by audio list -o
+  --solo id --mute id         Repeatable audition selectors for audio commands
+  --take id=name              Select a named alternative for a cue
+  --against snapshot.json     Saved baseline for audio diff
   init <folder> [--package path]  Pin the running version or a local .tgz
   schema                       Print the automation contract and batch JSON Schema
   status [shot]                Summarize changes without per-block output
@@ -77,6 +86,10 @@ function parse() {
   return parseArgs({
     allowPositionals: true,
     options: {
+      mute: { ...str, multiple: true },
+      solo: { ...str, multiple: true },
+      take: { ...str, multiple: true },
+      against: str,
       config: { ...str, short: 'c' },
       output: { ...str, short: 'o' },
       help: { ...flag, short: 'h' },
@@ -128,6 +141,8 @@ async function main() {
   const { values: v, positionals: args } = parse()
   let [command, shot, idArg] = args
   if (!v.help) {
+    if (command !== 'audio' && (v.mute || v.solo || v.take || v.against))
+      throw Error('Audio selectors require audio')
     if (v.changed && command !== 'proof' && command !== 'warm')
       throw Error('Use --changed with proof or warm')
     if (v.changes && command !== 'plan' && command !== 'status') throw Error('Use --changes with plan')
@@ -182,6 +197,7 @@ async function main() {
   }
   if (
     ![
+      'audio',
       'plan',
       'setup',
       'frame',
@@ -197,6 +213,7 @@ async function main() {
   )
     throw Error('Unknown command. Try --help')
   if (
+    command !== 'audio' &&
     args.length > 1 &&
     (!['frame', 'plan', 'proof', 'render', 'verify', 'dev', 'frames', 'warm'].includes(command) ||
       args.length > 2 ||
@@ -223,7 +240,10 @@ async function main() {
   const factory = config.endsWith('.json')
     ? JSON.parse(readFileSync(config, 'utf8'))
     : (await import(pathToFileURL(config).href)).default
-  const film: Film = typeof factory === 'function' ? await factory({ quality, variant: v.variant }) : factory
+  const film: Film =
+    typeof factory === 'function'
+      ? await factory({ quality, variant: v.variant, ...(command === 'audio' ? { audio: true } : {}) })
+      : factory
   if (!film || typeof film !== 'object') throw Error('Expected a film configuration')
   const opts: Options = {
     dir,
@@ -237,6 +257,22 @@ async function main() {
     preset: v.preset as Options['preset'],
     qp: number(v.qp),
     profile: v.profile,
+  }
+  if (command === 'audio') {
+    if (v.frame || v.at || v.frames || v.check || v.dense) throw Error('Use --from and --to for audio ranges')
+    const result = await withAudio(
+      film,
+      (prepared) =>
+        audioCommand(
+          prepared,
+          args.slice(1),
+          { ...v, from: number(v.from), to: number(v.to), handles: number(v.handles) },
+          opts
+        ),
+      opts
+    )
+    console.log(JSON.stringify(result, null, v.json ? 0 : 2))
+    return
   }
   const selection: Selection = {
     shot: v.shot ?? shot,

@@ -1,3 +1,5 @@
+import { expandAudio, audioInputs, mixAudio, audioEngine } from './audio.js'
+import type { AudioTimeline } from './audio-plan.js'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
@@ -13,6 +15,7 @@ import type { Film } from './plan.js'
 /** Commands are Node script argument vectors in the trusted project, never shell strings. */
 export type FinishSpec = {
   audio?: string
+  timeline?: AudioTimeline
   metadata?: string
   subtitles?: string
   language?: string
@@ -39,7 +42,7 @@ export function inspectMaster(file: string, film: Film, spec: FinishSpec = {}) {
   const subs = all('subtitle')
   if (
     all('video').length !== 1 ||
-    audio.length !== Number(!!spec.audio) ||
+    audio.length !== Number(!!(spec.audio || spec.timeline)) ||
     subs.length !== Number(!!spec.subtitles)
   )
     throw Error('Unexpected master track layout')
@@ -106,9 +109,11 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
   const { dir, profile, cache } = resolveProfile(film, options)
   const output = resolve(job.output)
   const spec = film.finish ?? {}
+  if (spec.audio && spec.timeline) throw Error('Choose finish.audio or finish.timeline')
   const visual = snapshot(film, dir, profile)
   const inputs = [
     ...(spec.inputs ?? []),
+    ...(spec.timeline ? audioInputs(spec.timeline) : []),
     spec.audio,
     spec.subtitles,
     spec.metadata,
@@ -125,6 +130,7 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
       visual.full,
       spec,
       inputs.map(fileDigest),
+      spec.timeline && audioEngine(),
       fileDigest(fileURLToPath(new URL('./finish.js', import.meta.url))),
     ])
   const identity = signature()
@@ -193,7 +199,16 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
   }
   const temp = receipt + '.' + randomUUID()
   try {
-    finishTimings.prepareMs = run(spec.prepare)
+    const prepareStart = performance.now()
+    run(spec.prepare)
+    const mix = spec.timeline
+      ? mixAudio(
+          expandAudio(film, work),
+          { output: join(work, 'timeline.wav'), signal: job.signal, incremental: job.incremental },
+          options
+        )
+      : undefined
+    finishTimings.prepareMs = elapsed(prepareStart)
     const pictureStart = performance.now()
     const result = await render(
       film,
@@ -210,7 +225,7 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
     if (job.check && !result.comparison?.exact)
       throw Error('Picture failed dense verification. Master unchanged.')
     const muxStart = performance.now()
-    mux(picture, candidate, spec, (arg) => resolve(dir, expand(arg)))
+    mux(picture, candidate, mix ? { ...spec, audio: mix.output } : spec, (arg) => resolve(dir, expand(arg)))
     finishTimings.muxMs = elapsed(muxStart)
     const validationStart = performance.now()
     const checks = inspectMaster(candidate, film, spec)
@@ -250,6 +265,11 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
       identity,
       checks,
       masterHit: false,
+      audioMix: mix && {
+        cachedBlocks: mix.cachedBlocks,
+        mixedBlocks: mix.mixedBlocks,
+        snapshot: mix.snapshot,
+      },
       manifest: result.manifest,
       encodedFrames: result.encodedFrames,
       cachedFrames: result.cachedFrames,

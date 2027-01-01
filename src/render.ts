@@ -89,6 +89,7 @@ export function openSession(input: Film, options: Options = {}) {
       throw Error('Declare inputs before using incremental mode. Use [] for a self-contained document.')
     const before = snapshot(film, dir, profile)
     const tracks = [
+      ...(film.finish?.timeline?.cues.flatMap((c) => [c.source, ...Object.values(c.takes ?? {})]) ?? []),
       ...(film.finish?.inputs ?? []),
       film.finish?.audio,
       film.finish?.subtitles,
