@@ -1,7 +1,8 @@
 name: Publish
 on:
-  pull_request:
-    types: [closed]
+  workflow_run:
+    workflows: [Check]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -12,15 +13,43 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: npm-publish
+  group: npm-publish-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: false
 jobs:
-  build:
+  authorize:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' ||
-       (github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository &&
-        startsWith(github.head_ref, 'release/web-film-')))
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      branch: ${{ steps.source.outputs.branch }}
+      revision: ${{ steps.source.outputs.revision }}
+    steps:
+      - id: source
+        name: Match the checked main commit to its merged release PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 0; fi
+          gh api "repos/$GITHUB_REPOSITORY/commits/$REVISION/pulls" |
+            jq -r --arg repo "$GITHUB_REPOSITORY" --arg rev "$REVISION" '
+              [.[] | select(.merged_at and .merge_commit_sha == $rev and
+                .base.ref == "main" and .head.repo.full_name == $repo) |
+                .head.ref | select(test("^release/web-film-[0-9]+[.][0-9]+[.][0-9]+(-rc[.][0-9]+)?-[a-f0-9]{10}$"))] |
+              if length == 1 then "branch=" + .[0] else empty end' >> "$GITHUB_OUTPUT"
+  build:
+    needs: authorize
+    if: github.event_name == 'workflow_dispatch' || needs.authorize.outputs.branch != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -31,6 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
+          ref: ${{ needs.authorize.outputs.revision }}
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
@@ -59,9 +89,9 @@ jobs:
         env:
           VERSION: ${{ steps.plan.outputs.version }}
           CONFIRM: ${{ inputs.version }}
-          BRANCH: ${{ github.head_ref }}
+          BRANCH: ${{ needs.authorize.outputs.branch }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
             [[ "$BRANCH" == "release/web-film-$VERSION-"* ]]
           elif [[ -n "$CONFIRM" ]]; then
             [[ "$CONFIRM" == "$VERSION" ]]
@@ -74,7 +104,10 @@ jobs:
           if-no-files-found: error
   publish:
     needs: build
-    if: github.event_name == 'pull_request' || inputs.version != ''
+    if: github.event_name == 'workflow_run' || inputs.version != ''
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     environment: npm
     timeout-minutes: 15
@@ -121,7 +154,7 @@ jobs:
           echo "::error::Registry confirmation timed out. Check the existing version and tag before retrying."
           exit 1
   release:
-    needs: [build, publish]
+    needs: [authorize, build, publish]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -131,10 +164,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          REVISION: ${{ needs.authorize.outputs.revision }}
           VERSION: ${{ needs.build.outputs.version }}
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           if gh release view "v$VERSION" >/dev/null 2>&1; then exit 0; fi
           flags=()
           if [[ "$TAG" == next ]]; then flags+=(--prerelease); fi
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --generate-notes "${flags[@]}"
+          gh release create "v$VERSION" --target "$REVISION" --generate-notes "${flags[@]}"
