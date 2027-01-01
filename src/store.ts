@@ -14,6 +14,13 @@ import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { digest, hash, type Identity } from './cache.js'
 import { payload, type Piece } from './media.js'
+import type { Film } from './plan.js'
+
+// Native profiles share picture across worker counts. Keep old mixed rates
+// out of scheduling estimates while preserving existing browser samples.
+export function timingProfile(profile: string, backend: Film['backend'], workers: number) {
+  return backend === 'canvas' ? hash([profile, workers]) : profile
+}
 
 const GiB = 1024 ** 3
 export interface Storage {

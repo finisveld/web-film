@@ -1,5 +1,5 @@
 import { changes, snapshot } from './cache.js'
-import { CacheStore } from './store.js'
+import { CacheStore, timingProfile } from './store.js'
 import { plan, type Film, type Selection } from './plan.js'
 import { resolveProfile, type Options } from './profile.js'
 
@@ -10,7 +10,7 @@ export function analyze(
   options: Options = {},
   mode: { dense?: boolean; incremental?: boolean } = {}
 ) {
-  const { profile, seconds, dir, cache } = resolveProfile(film, options)
+  const { profile, settings, seconds, dir, cache } = resolveProfile(film, options)
   const before = snapshot(film, dir, profile)
   const store = new CacheStore(cache)
   try {
@@ -80,7 +80,7 @@ export function analyze(
       duplicateFrames,
       newFrames,
       quarantine: quarantine || undefined,
-      estimate: store.estimate(current.profile, newFrames),
+      estimate: store.estimate(timingProfile(current.profile, film.backend, settings.workers), newFrames),
       lastDecoded: quarantine ? undefined : store.decoded(current.full, p.start, p.end),
       encoder: profile.settings.encoder,
       quality: profile.quality,

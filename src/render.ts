@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, realpathSync, existsSync } 
 import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { snapshot, fileDigest } from './cache.js'
-import { CacheStore, type Reference } from './store.js'
+import { CacheStore, timingProfile, type Reference } from './store.js'
 import { assemble, compare, decodeFrame, Incompatible, inspect, split, type Piece } from './media.js'
 import { plan, type Block, type Film, type Selection } from './plan.js'
 import { resolveProfile, type Options } from './profile.js'
@@ -247,7 +247,11 @@ export function openSession(input: Film, options: Options = {}) {
               pieces.set(b.start, stored.piece)
             } else pieces.set(b.start, piece)
           })
-          cache?.sample(before.identity.profile, result.frames, result.ms)
+          cache?.sample(
+            timingProfile(before.identity.profile, film.backend, settings.workers),
+            result.frames,
+            result.ms
+          )
         })
         const complete =
           !warming &&

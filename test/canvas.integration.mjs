@@ -59,6 +59,13 @@ test('irregular cuts adopt the validated stream and fresh chunks match independe
   assert.ok(byBlock.runs.length > 1)
   assert.ok(compare(first.output, byBlock.output, film.frameCount, 0).exact)
   film.shots[0].source.data = 39
+  const serial = analyze(film, {}, options)
+  const parallel = analyze(film, {}, { ...options, workers: 2 })
+  assert.equal(serial.estimate.batches, 1)
+  assert.equal(parallel.cachedFrames, 90)
+  assert.equal(parallel.revision, serial.revision)
+  assert.equal(parallel.estimate.batches, 0)
+  assert.equal(parallel.estimate.captureMs, null)
   const edit = await render(film, { output: join(dir, 'edited.mp4'), check: true }, options)
   assert.equal(edit.strategy, 'incremental')
   assert.equal(edit.cachedFrames, 90)
