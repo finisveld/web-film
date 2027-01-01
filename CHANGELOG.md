@@ -1,5 +1,12 @@
 # @finisveld/web-film
 
+## 0.3.0-rc.2
+
+### Patch Changes
+
+- a7526d1: Track native capture time separately for each worker count. Serial and parallel jobs still share picture blocks. The first estimate at each worker count starts without a rate, so older mixed samples cannot skew the prediction.
+- 9cbc872: Report checkpoint progress only for reusable frames. Validate both MP4 sample counts before comparing decoded pictures and reject incomplete AVC boundary data.
+
 ## 0.3.0-rc.1
 
 ### Patch Changes
