@@ -9,6 +9,10 @@ Only the SDK, CLI, original example, skill and required notices belong in the np
 3. On push to main with a changeset, Prepare release runs versioning and lockfile synchronization on a new branch derived from the source SHA. The organization restricts pull requests created by the Actions token. Use the review link in its job summary or run `npm run release:pr -- <branch>` as an authorized maintainer with GitHub CLI. The command checks the head, changed paths and any existing PR. Rerun Prepare release on current main if it advanced.
 4. Check the version, changeset removal, changelog, lockfile and package tests in the PR. Merge a release PR only when publication is authorized. The merge triggers Publish. An ordinary push to main never publishes a package.
 
+## Release candidates
+
+Use `npm run changeset -- pre enter rc` once to start a candidate series. Commit the generated pre.json with a change note. While this file selects prerelease mode, each new note advances the candidate. Changesets moves consumed notes into .changeset/pre. Keep these notes for the stable changelog. Review the exact candidate version before merging the release PR. With separate stable release authorization, run `npm run changeset -- pre exit`, review the retained notes and commit the mode change. Check that the resulting PR targets the intended stable version.
+
 ## Publish and recover
 
 Publish checks and packs once on a hosted runner without publishing rights. It compares the actual archive with the build and explicit file list. A fresh project installs that archive, imports each public entry, calls both forms of init, renders native frames and checks zero-frame reuse. A separate job in the main-only `npm` environment verifies the archive digest, publishes with GitHub OIDC and compares npm integrity. Only the last job may write a GitHub release.

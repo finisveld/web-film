@@ -2,7 +2,7 @@ name: Prepare release
 on:
   push:
     branches: [main]
-    paths: ['.changeset/*.md']
+    paths: ['.changeset/*.md', '.changeset/pre.json']
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,7 +26,8 @@ jobs:
       - name: Look for pending changes
         id: changes
         run: |
-          if find .changeset -name '*.md' ! -name README.md -print -quit | grep -q . ; then
+          if find .changeset -maxdepth 1 -name '*.md' ! -name README.md -print -quit | grep -q . ||
+            { [[ -f .changeset/pre.json ]] && jq -e '.mode == "exit"' .changeset/pre.json > /dev/null; }; then
             echo 'pending=true' >> "$GITHUB_OUTPUT"
           fi
       - if: steps.changes.outputs.pending == 'true'

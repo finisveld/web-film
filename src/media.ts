@@ -75,21 +75,10 @@ function idr(sample: Buffer) {
 
 function probe(file: string, film: Film, frames: number) {
   const fields =
-    'stream=codec_name,width,height,pix_fmt,time_base,avg_frame_rate,extradata:packet=pts,dts,duration,size,pos,flags'
+    'stream=codec_name,width,height,pix_fmt,time_base,avg_frame_rate:packet=pts,dts,duration,size,pos,flags'
   const raw = execFileSync(
     'ffprobe',
-    [
-      '-v',
-      'error',
-      '-select_streams',
-      'v:0',
-      '-show_entries',
-      fields,
-      '-show_data',
-      '-of',
-      'json=compact=1',
-      file,
-    ],
+    ['-v', 'error', '-select_streams', 'v:0', '-show_entries', fields, '-of', 'json=compact=1', file],
     { windowsHide: true, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }
   )
   const { streams, packets } = JSON.parse(raw) as { streams: Record<string, unknown>[]; packets: Packet[] }
@@ -122,7 +111,29 @@ function probe(file: string, film: Film, frames: number) {
       throw Error(`Invalid presentation or decode timestamp at packet ${i}`)
     seen[n] = 1
   }
-  return { packets, step, extradata: String(v.extradata) }
+  return { packets, step }
+}
+
+// With -show_data on a packet walk, ffprobe formats every compressed payload
+// even when packet.data is excluded. Dump only the stream's AVC header.
+function streamConfig(file: string) {
+  const raw = execFileSync(
+    'ffprobe',
+    [
+      '-v',
+      'error',
+      '-select_streams',
+      'v:0',
+      '-show_entries',
+      'stream=extradata',
+      '-show_data',
+      '-of',
+      'json',
+      file,
+    ],
+    { windowsHide: true, encoding: 'utf8' }
+  )
+  return codecConfig(String(JSON.parse(raw).streams[0]?.extradata))
 }
 
 export function inspect(file: string, film: Film, frames: number) {
@@ -132,8 +143,8 @@ export function inspect(file: string, film: Film, frames: number) {
 /** Use the muxer's sample table format. Never duplicate an inter-predicted packet on its own. */
 export function split(file: string, film: Film, blocks: Block[]): Piece[] {
   const frames = blocks.reduce((n, b) => n + b.end - b.start, 0)
-  const { packets, step, extradata } = probe(file, film, frames)
-  const params = codecConfig(extradata)
+  const { packets, step } = probe(file, film, frames)
+  const params = streamConfig(file)
   const totalBytes = statSync(file).size
   let i = 0
   return blocks.map((block) => {

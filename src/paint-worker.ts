@@ -10,15 +10,17 @@ const requests = on(parentPort, 'message')
 const { canvas, player } = await surface(film, dir)
 try {
   parentPort.postMessage('ready')
-  for await (const [frame] of requests) {
-    if (frame === 'close') break
+  for await (const [request] of requests) {
+    if (request === 'close') break
+    const { frame, rgba } = request as { frame: number; rgba?: Uint8Array<ArrayBuffer> }
     if (typeof frame !== 'number') throw Error('Expected a frame number')
     await player.seekFrame(frame)
     const pixels = canvas.data()
     if (pixels.byteLength !== film.width * film.height * 4) throw Error('Expected a packed RGBA surface')
     // Even Buffer.slice() can alias the live canvas. Transfer only our own copy.
-    const rgba = new Uint8Array(pixels)
-    parentPort.postMessage(rgba, [rgba.buffer])
+    const output = rgba ?? new Uint8Array(pixels.byteLength)
+    output.set(pixels)
+    parentPort.postMessage(output, [output.buffer])
   }
 } catch (error) {
   // Report the drawing failure before attempting asynchronous cleanup.

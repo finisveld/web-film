@@ -19,6 +19,9 @@ export function createPaintPool(film: Film, dir: string, workers: number) {
   if (!Number.isSafeInteger(workers) || workers < 1) throw RangeError('Expected a positive worker count')
   const slots = new Set<Slot>()
   const pending = new Set<Paint>()
+  // Reuse only after the ordered writer has released its input. The worker
+  // can already be painting a different frame when that happens.
+  const spare: Uint8Array<ArrayBuffer>[] = []
   let closing: Promise<void> | undefined
   let closeError: unknown
 
@@ -38,7 +41,8 @@ export function createPaintPool(film: Film, dir: string, workers: number) {
   function send(slot: Slot) {
     if (slot.state !== 'ready' || !slot.paint) return
     try {
-      slot.worker.postMessage(slot.paint.frame)
+      const rgba = spare.pop()
+      slot.worker.postMessage({ frame: slot.paint.frame, rgba }, rgba ? [rgba.buffer] : [])
     } catch (error) {
       slot.paint.reject(error)
       stop(slot)
@@ -149,5 +153,10 @@ export function createPaintPool(film: Film, dir: string, workers: number) {
     return closing
   }
 
-  return { paint, close }
+  function recycle(bytes: Uint8Array) {
+    if (!closing && spare.length < workers && bytes.buffer instanceof ArrayBuffer)
+      spare.push(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+  }
+
+  return { paint, recycle, close }
 }

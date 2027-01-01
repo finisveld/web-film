@@ -43,6 +43,16 @@ for (const [film, defaultWorkers, maxWorkers] of [
   })
 }
 
+test('projects can opt into a measured worker count without changing native picture keys', () => {
+  const film = { ...canvas, encoding: { workers: 4 } }
+  assert.equal(settings(film).workers, 4)
+  assert.equal(settings(film, { workers: 1 }).workers, 1)
+  const profile = (f) => resolveProfile(f, { encoder: 'nvenc' }).profile
+  assert.deepEqual(profile(film), profile(canvas))
+  assert.throws(() => settings({ ...canvas, encoding: { workers: 9 } }), /Invalid workers/)
+  assert.notDeepEqual(profile({ ...browser, encoding: { workers: 4 } }), profile(browser))
+})
+
 test('QP respects film defaults and overrides within 0 through 51', () => {
   const film = { ...canvas, encoding: { qp: 18 } }
   assert.equal(settings(canvas).qp, 11)

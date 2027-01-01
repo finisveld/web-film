@@ -86,7 +86,14 @@ test('lossy scene data cannot alias valid values in the block cache', (t) => {
   const absent = key()
   shot.source.data = null
   assert.notEqual(absent, key())
-  for (const value of [-0, [NaN], { x: undefined }, new Map(), new Array(2)]) {
+  const aliased = Object.defineProperty({ x: 1 }, 'toJSON', { value: () => null })
+  const getter = {
+    get x() {
+      throw Error('the getter must never run')
+    },
+  }
+  const sparse = Object.assign(new Array(1), { extra: true })
+  for (const value of [-0, [NaN], { x: undefined }, new Map(), new Array(2), aliased, getter, sparse]) {
     shot.source.data = value
     assert.throws(key, /JSON scene data/)
   }

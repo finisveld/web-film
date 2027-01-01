@@ -54,7 +54,7 @@ const help = `web-film <command> [options]
   --frame <n>                  Exact frame for frame (alternative to --at seconds)
   --handles <n>                Extra frames on either side
   --quality preview|master     Config profile (default master)
-  --workers <n>                Browser 1–32 (default 2), Canvas 1–8 (default 1)
+  --workers <n>                Override project workers. Browser 1–32, Canvas 1–8
   --segment-seconds <n>        Positive whole seconds per block (default 2)
   --encoder auto|x264|nvenc    Encoder (default auto)
   --preset fast|balanced|quality

@@ -20,7 +20,7 @@ export interface Film {
   /** Optional fail-closed production gate for reader previews. */
   previewOnly?: boolean
   /** Project-specific defaults shared by status, proof, render and master. */
-  encoding?: { qp?: number }
+  encoding?: { qp?: number; workers?: number }
   /** A finishing recipe resolved from the same edition. */
   finish?: import('./finish.js').FinishSpec
   /** Labels for Studio, which do not affect the picture. */

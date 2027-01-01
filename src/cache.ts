@@ -121,13 +121,28 @@ function checkData(value: unknown, seen = new Set<object>()) {
   if (typeof value === 'object' && !seen.has(value)) {
     seen.add(value)
     const array = Array.isArray(value)
-    const keys = Object.keys(value)
+    const keys = Reflect.ownKeys(value)
     if (
       array
-        ? keys.length === value.length && keys.every((k, i) => String(i) === k)
+        ? Object.getPrototypeOf(value) === Array.prototype &&
+          keys.length === value.length + 1 &&
+          keys.at(-1) === 'length'
         : Object.getPrototypeOf(value) === Object.prototype
     ) {
-      for (const key of keys) checkData((value as Record<string, unknown>)[key], seen)
+      // Hidden toJSON hooks and getters can disagree with structuredClone.
+      const length = array ? value.length : keys.length
+      for (let i = 0; i < length; i++) {
+        const key = keys[i]!
+        const property = Object.getOwnPropertyDescriptor(value, key)
+        if (
+          typeof key !== 'string' ||
+          (array && key !== String(i)) ||
+          !property?.enumerable ||
+          !('value' in property)
+        )
+          throw Error('Expected plain JSON scene data with enumerable value properties')
+        checkData(property.value, seen)
+      }
       return
     }
   }

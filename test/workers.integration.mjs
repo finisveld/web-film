@@ -17,7 +17,8 @@ async function exercise(root) {
   await writeFile(
     join(dir, 'surface.mjs'),
     `export function createSurface({ width, height }) {
-      const pixels = Buffer.alloc(width * height * 4)
+      // An isolated view of a larger allocation must never transfer its guard bytes.
+      const pixels = Buffer.alloc(width * height * 4 + 64, 127).subarray(32, -32)
       return { data: () => pixels }
     }`
   )
@@ -25,7 +26,10 @@ async function exercise(root) {
     join(dir, 'scene.mjs'),
     `import { isMainThread } from 'node:worker_threads'
 
-    export function draw({ canvas, localFrame, data }) {
+    export async function draw({ canvas, localFrame, data }) {
+      if (!isMainThread && localFrame % 7 === 0) {
+        await new Promise(resolve => setTimeout(resolve, 8))
+      }
       if (data.fail && !isMainThread) throw Error('intentional worker draw failure')
       const red = localFrame * 7
       canvas.data().fill(Buffer.from([red, 255 - red, (localFrame % 2) * 255, 255]))
@@ -33,9 +37,11 @@ async function exercise(root) {
   )
 
   async function capture(output, workers, fail = false) {
+    // Exercise the project override as well as the explicit one used by a serial reference.
     const film = compileProject(
       {
         backend: 'canvas',
+        encoding: { workers: 2 },
         inputs: ['surface.mjs'],
         entry: 'surface.mjs',
         width: 160,
@@ -51,7 +57,7 @@ async function exercise(root) {
 
   const a = join(root, 'parallel.mp4')
   const b = join(root, 'serial.mp4')
-  const parallel = await capture(a, 2)
+  const parallel = await capture(a)
   assert.equal(parallel.runs[0].workers, 2)
   const serial = await capture(b, 1)
   assert.equal(serial.runs[0].workers, 1)

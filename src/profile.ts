@@ -66,8 +66,8 @@ export function resolveProfile(film: Film, options: Options = {}) {
     fps: film.fps,
     workers:
       film.backend === 'canvas'
-        ? integer(options.workers ?? 1, 'workers', 1, 8)
-        : integer(options.workers ?? 2, 'workers', 1, 32),
+        ? integer(options.workers ?? film.encoding?.workers ?? 1, 'workers', 1, 8)
+        : integer(options.workers ?? film.encoding?.workers ?? 2, 'workers', 1, 32),
     encoder: encoderFor(film, options.encoder),
     preset: options.preset ?? (quality === 'preview' ? 'balanced' : 'quality'),
     qp: integer(options.qp ?? film.encoding?.qp ?? 11, 'QP', 0, 51),

@@ -164,6 +164,7 @@ export function canvasCapture(film: Film, dir: string, settings: Settings) {
             const wrote = performance.now()
             if (error) throw error
             await new Promise<void>((ok, fail) => child.stdin.write(pixels, (e) => (e ? fail(e) : ok())))
+            pool?.recycle(pixels)
             pipe += performance.now() - wrote
             frames++
           },

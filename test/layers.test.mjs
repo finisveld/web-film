@@ -71,6 +71,89 @@ test('a failed draw leaves the previous layer and byte count intact', () => {
   assert.equal(cache.bytes, 8)
 })
 
+test('a factory can inspect the cache but cannot mutate it, even on a hit', () => {
+  const cache = createLayerCache(8)
+  const original = cache.get('grid', 4, () => ({}))
+  function resize() {
+    assert.equal(cache.size, 1)
+    assert.equal(cache.bytes, 4)
+    assert.throws(() => cache.get('grid', 4, () => ({})), /reentrant/i)
+    assert.throws(() => cache.clear(), /reentrant/i)
+    cache.invalidate('grid')
+  }
+  assert.throws(() => cache.get('grid', 8, resize), /reentrant/i)
+  assert.equal(cache.bytes, 4)
+  assert.equal(
+    cache.get('grid', 4, () => ({})),
+    original
+  )
+  assert.equal(cache.invalidate('grid'), true)
+  assert.equal(cache.bytes, 0)
+})
+
+// Use declared costs only: these tests don't allocate pixel buffers.
+const MiB = 1024 * 1024
+
+test('clear during resize disposal cannot close the new surface before get returns', () => {
+  const releases = []
+  const cache = createLayerCache(12 * MiB, (layer) => {
+    layer.closed = true
+    releases.push([layer.id, cache.size, cache.bytes])
+    if (layer.id === 'small') {
+      assert.throws(() => cache.clear(), /reentrant/i)
+      assert.throws(() => cache.invalidate('grid'), /reentrant/i)
+    }
+  })
+  cache.get('grid', 4 * MiB, () => ({ id: 'small' }))
+  cache.get('labels', 4 * MiB, () => ({ id: 'labels' }))
+  const result = cache.get('grid', 8 * MiB, () => ({ id: 'large', closed: false }))
+
+  assert.deepEqual(releases, [['small', 2, 12 * MiB]])
+  assert.equal(result.closed, false)
+  assert.equal(
+    cache.get('grid', 8 * MiB, () => assert.fail('unexpected draw')),
+    result
+  )
+  cache.clear()
+  assert.equal(result.closed, true)
+  assert.deepEqual(releases, [
+    ['small', 2, 12 * MiB],
+    ['labels', 0, 0],
+    ['large', 0, 0],
+  ])
+})
+
+test('an uncaught nested draw fails disposal without evicting the committed layer', () => {
+  const released = []
+  const grid = { id: 'grid' }
+  const cache = createLayerCache(8 * MiB, (layer) => {
+    released.push(layer.id)
+    if (layer.id === 'a') cache.get('overlay', 8 * MiB, () => assert.fail('nested draw ran'))
+  })
+  cache.get('a', 4 * MiB, () => ({ id: 'a' }))
+  cache.get('b', 4 * MiB, () => ({ id: 'b' }))
+  assert.throws(
+    () => cache.get('grid', 8 * MiB, () => grid),
+    (error) => {
+      assert.ok(error instanceof AggregateError)
+      assert.equal(error.errors.length, 1)
+      assert.match(error.errors[0].message, /reentrant/i)
+      return true
+    }
+  )
+
+  assert.deepEqual(released, ['a', 'b'])
+  assert.equal(cache.bytes, 8 * MiB)
+  assert.equal(cache.size, 1)
+  assert.equal(
+    cache.get('grid', 8 * MiB, () => assert.fail('unexpected draw')),
+    grid
+  )
+  cache.clear()
+  assert.deepEqual(released, ['a', 'b', 'grid'])
+  assert.equal(cache.bytes, 0)
+})
+
 test('a failing disposer does not strand the new layer or skip other cleanups', () => {
   const attempts = []
   const cache = createLayerCache(8, (id) => {

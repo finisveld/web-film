@@ -30,7 +30,8 @@ else {
     diff.files.some(
       (f) =>
         !['package.json', 'package-lock.json', 'CHANGELOG.md'].includes(f.filename) &&
-        !/^\.changeset\/[^/]+\.md$/.test(f.filename)
+        !/^\.changeset\/(?:pre\/)?[^/]+\.md$/.test(f.filename) &&
+        f.filename !== '.changeset/pre.json'
     )
   )
     throw Error('Unexpected release branch contents')
