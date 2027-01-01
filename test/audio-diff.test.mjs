@@ -79,6 +79,28 @@ test('only reversed pairs of common enabled overlapping cues count as order chan
   })
 })
 
+test('reordering a moved cue invalidates both its former and new overlap', () => {
+  const left = cue('left', 0, 3)
+  const right = cue('right', 5, 8)
+  const tied = cue('tied', 5, 8)
+  const before = snapshot([left, right, cue('move', 1, 3), tied])
+  const after = snapshot([cue('move', 5, 6), left, right, tied])
+  // The tied cue keeps its order. Its equal extent must not mask the change to right.
+  for (const [from, to] of [
+    [before, after],
+    [after, before],
+  ]) {
+    assert.deepEqual(diffAudio(from, to), {
+      ...clean,
+      changed: ['left', 'move', 'right'],
+      ranges: [
+        { start: 0, end: 3 },
+        { start: 5, end: 8 },
+      ],
+    })
+  }
+})
+
 test('length changes dirty just the tail; a new master dirties the union', () => {
   const short = snapshot([], 48_000),
     long = snapshot([], 96_000)

@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -87,5 +96,29 @@ test('producer failure leaves valid entries and unrelated files and directories 
   )
   assert.deepEqual(readdirSync(dir), before)
   assert.equal(readFileSync(sibling, 'utf8'), 'keep')
+  assert.deepEqual(audioCache(dir, key, assert.fail), { data: audio, hit: true })
+})
+
+test('a failed publish removes only its own temporary file and allows a retry', (t) => {
+  const dir = workspace(t)
+  const path = join(dir, key + '.cache')
+  const sibling = path + '.other.tmp'
+  writeFileSync(sibling, 'in progress')
+  // A directory appears after the miss. The rename error code varies by OS.
+  assert.throws(
+    () =>
+      audioCache(dir, key, () => {
+        mkdirSync(path)
+        return audio
+      }),
+    { syscall: 'rename' }
+  )
+  assert.equal(readFileSync(sibling, 'utf8'), 'in progress')
+  assert.equal(readdirSync(dir).length, 2)
+  rmdirSync(path)
+  assert.deepEqual(
+    audioCache(dir, key, () => audio),
+    { data: audio, hit: false }
+  )
   assert.deepEqual(audioCache(dir, key, assert.fail), { data: audio, hit: true })
 })

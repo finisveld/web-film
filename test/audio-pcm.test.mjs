@@ -48,6 +48,14 @@ test('inclusive sine-squared fades are complementary across a five-frame overlap
   assert.deepEqual(target, new Float64Array(22).fill(1))
 })
 
+test('a one-frame crossfade immediately hands both channels to the incoming clip', () => {
+  const target = new Float64Array(2)
+  addLayer(target, 1, { start: 0, samples: ones(2), fadeOut: 1 / RATE })
+  assert.deepEqual([...target], [0, 0])
+  addLayer(target, 1, { start: 1, samples: Float32Array.of(-0.5, 0.75), fadeIn: 1 / RATE })
+  assert.deepEqual([...target], [-0.5, 0.75])
+})
+
 test('PCM is little endian, symmetric, clipped, and linear without drive', () => {
   const input = Float64Array.of(-1.25, 1.25, 0.5, -0.5)
   assert.equal(masterPcm(input, 0).toString('hex'), '0180ff7f004000c0')
@@ -108,6 +116,18 @@ test('separately rendered windows match the full mix and PCM exactly', () => {
     assert.deepEqual(part.mix, full.mix.subarray(2 * i, 2 * (i + 7)))
     assert.deepEqual(part.pcm, full.pcm.subarray(4 * i, 4 * (i + 7)))
   }
+})
+
+test('only audible samples are validated and an invalid window leaves both channels intact', () => {
+  const samples = Float32Array.of(0, NaN, 1, 2, 3, 4, Infinity, 0)
+  const target = Float64Array.of(10, 20, 30, 40)
+  addLayer(target, 101, { start: 100, samples })
+  addLayer(target, 101, { start: 104, samples })
+  assert.deepEqual([...target], [11, 22, 33, 44])
+  // The last audible sample is invalid, so even the first frame must stay unchanged.
+  samples[5] = NaN
+  assert.throws(() => addLayer(target, 101, { start: 100, samples }), RangeError)
+  assert.deepEqual([...target], [11, 22, 33, 44])
 })
 
 test('rejects non-finite samples, frame positions, controls and envelope points', () => {

@@ -48,7 +48,7 @@ test('the embedded player is a single valid classic script', () => {
   new Script(scripts[0][1])
 })
 
-test('switches in place and silences audio during seeks and pauses', async () => {
+async function setupPlayer() {
   const video = {
     paused: true,
     currentTime: 0,
@@ -102,25 +102,55 @@ test('switches in place and silences audio during seeks and pauses', async () =>
     }
   }
   await new Script(scripts[0][1]).runInNewContext({ document, AudioContext, atob })
-  const press = (key) => document.keydown({ key, preventDefault() {} })
+  const press = (key, options) => document.keydown({ key, preventDefault() {}, ...options })
+  function tick(time, position) {
+    now = time
+    video.currentTime = position
+    video.ontimeupdate()
+  }
+  return { press, video, input, tick, current: () => active }
+}
+
+test('switches in place and silences audio during seeks and pauses', async () => {
+  const { press, video, input, tick, current } = await setupPlayer()
   press(' ')
-  assert.deepEqual(active, [a, 0])
-  now += 1.5
-  video.currentTime = 1.5
+  assert.deepEqual(current(), [a, 0])
+  tick(11.5, 1.5)
   press('b')
-  assert.deepEqual(active, [b, 1.5])
+  assert.deepEqual(current(), [b, 1.5])
   input.valueAsNumber = 4
   input.oninput()
-  assert.equal(active, undefined)
+  assert.equal(current(), undefined)
   video.onseeked()
-  assert.deepEqual(active, [b, 4])
+  assert.deepEqual(current(), [b, 4])
   press(' ')
   press('A')
-  assert.equal(active, undefined)
+  assert.equal(current(), undefined)
   press(' ')
-  assert.deepEqual(active, [a, 4])
-  now += 1
-  video.currentTime = 0
-  video.ontimeupdate()
-  assert.deepEqual(active, [a, 0])
+  assert.deepEqual(current(), [a, 4])
+  tick(12.5, 0)
+  assert.deepEqual(current(), [a, 0])
+})
+
+test('switching while buffering follows the picture clock and tolerates small drift', async () => {
+  const { press, video, tick, current } = await setupPlayer()
+  press(' ')
+  video.readyState = 2
+  video.onwaiting()
+  press('b')
+  press('a', { ctrlKey: true })
+  press(' ', { repeat: true })
+  tick(13.25, 1.25)
+  assert.equal(current(), undefined)
+
+  video.readyState = 4
+  video.onplaying()
+  const resumed = current()
+  assert.deepEqual(resumed, [b, 1.25])
+  tick(13.8, 1.75) // A 50 ms difference should not restart the sound.
+  assert.equal(current(), resumed)
+  tick(14.125, 2)
+  assert.deepEqual(current(), [b, 2])
+  tick(14.5, 2.5)
+  assert.deepEqual(current(), [b, 2.5])
 })

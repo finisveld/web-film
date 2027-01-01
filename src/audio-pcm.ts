@@ -27,8 +27,8 @@ function frames(data: Float32Array | Float64Array, start: number): number {
   return count
 }
 
-function validateSamples(data: Float32Array | Float64Array): void {
-  for (let i = 0; i < data.length; i++) finite(data[i]!)
+function validateSamples(data: Float32Array | Float64Array, first = 0, end = data.length): void {
+  for (let i = first; i < end; i++) finite(data[i]!)
 }
 
 function amplitude(db: number): number {
@@ -81,16 +81,15 @@ export function addLayer(target: Float64Array, offset: number, layer: Layer): vo
   const release = fadeFrames(fadeOut, length)
   const releaseStart = length - release
 
-  // Only the intersecting samples contribute to this window.
-  validateSamples(
-    samples.subarray(Math.max(0, offset - start) * 2, Math.max(0, offset - start + windowLength) * 2)
-  )
-  validateSamples(target)
-
   // Intersect in layer frames so clipping never restarts a fade or envelope.
   const delta = offset - start
   const first = Math.max(0, delta)
   const end = Math.min(length, delta + windowLength)
+
+  // Check both channels of the entire overlap before writing any frames.
+  validateSamples(samples, first * 2, end * 2)
+  validateSamples(target)
+
   let dest = (first - delta) * 2
   for (let i = first; i < end; i++, dest += 2) {
     let scale = readLevel(i)

@@ -140,18 +140,25 @@ export function dialogueDuck(takes: Take[], options: DuckOptions): (frame: numbe
     }
   }
 
+  // The first span starting after the frame stays the same between consecutive starts.
+  let nextIndex = 0
   return (frame) => {
     checkFrame(frame)
-    // Find the first span starting strictly after this frame.
-    let lo = 0
-    let hi = spans.length
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2)
-      if (spans[mid]!.start <= frame) lo = mid + 1
-      else hi = mid
+    if (
+      (nextIndex > 0 && frame < spans[nextIndex - 1]!.start) ||
+      (nextIndex < spans.length && frame >= spans[nextIndex]!.start)
+    ) {
+      let lo = 0
+      let hi = spans.length
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2)
+        if (spans[mid]!.start <= frame) lo = mid + 1
+        else hi = mid
+      }
+      nextIndex = lo
     }
-    const previous = spans[lo - 1]
-    const next = spans[lo]
+    const previous = spans[nextIndex - 1]
+    const next = spans[nextIndex]
     if (previous && frame < previous.end) return 1 - depth
     // In a gap, use the stronger of the two neighboring ramps, even if they overlap.
     const out = previous && release > 0 ? 1 - (frame - previous.end) / release : 0

@@ -90,6 +90,20 @@ test('resolves override, default take and base source without mutating either ar
   assert.deepEqual([input, overrides], before)
 })
 
+test('adjacent 30 fps cuts retain their boundary beyond 2^31 audio frames', () => {
+  const cut = Math.ceil(2 ** 31 / 1600)
+  const at = cut / 30
+  const end = cut * 1600 + 37
+  const cues = [
+    { ...cue, at: at - 1 },
+    { ...cue, id: 'tail', at, duration: end / 48000 - at },
+  ]
+  const [first, tail] = compileAudio({ buses: [bus], cues }, end / 48000).cues
+  assert.equal(first.start + first.count, cut * 1600)
+  assert.equal(tail.start, cut * 1600)
+  assert.equal(tail.count, 37)
+})
+
 test('solo takes the union of cue, bus and shared group selections; all mutes win', () => {
   const input = {
     buses: [bus, { id: 'fx' }, { id: 'off', muted: true }],
