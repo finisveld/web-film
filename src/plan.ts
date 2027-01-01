@@ -134,7 +134,7 @@ export function validate(film: Film) {
       if (!f.shots?.some((s) => s.start === at)) throw Error('Splice must begin at a shot boundary')
       return JSON.stringify([
         f.shots.filter((s) => s.start >= at).map((s) => [s.id, s.start - at, s.end - at]),
-        f.holds?.filter((s) => s.end > at).map((s) => [Math.max(0, s.start - at), s.end - at]),
+        (f.holds ?? []).filter((s) => s.end > at).map((s) => [Math.max(0, s.start - at), s.end - at]),
       ])
     }
     if (shape(film, start) !== shape(reference, from))
