@@ -48,6 +48,46 @@ function setup(t) {
   writeFileSync(file, JSON.stringify(film))
   return { dir, film, file, opts: { dir, encoder, cache: join(dir, 'cache'), batchSize: 1 }, project }
 }
+test('comparison rejects missing and extra frames even if every pixel is identical', (t) => {
+  const { dir } = setup(t)
+  const solid = (frames) => {
+    const out = join(dir, frames + '.mp4')
+    execFileSync(
+      'ffmpeg',
+      [
+        '-v',
+        'error',
+        '-nostdin',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=blue:s=160x90:r=12',
+        '-frames:v',
+        String(frames),
+        '-c:v',
+        'libx264',
+        '-bf',
+        '0',
+        '-pix_fmt',
+        'yuv420p',
+        out,
+      ],
+      { windowsHide: true }
+    )
+    return out
+  }
+  const full = solid(12)
+  assert.ok(compare(full, full, 12, 37).exact)
+  for (const other of [solid(11), solid(13)]) {
+    for (const [a, b] of [
+      [full, other],
+      [other, full],
+    ]) {
+      assert.throws(() => compare(a, b, 12, 37), /frame count|Incomplete decoded frame comparison/)
+    }
+  }
+})
+
 test('irregular cuts adopt the validated stream and fresh chunks match independent batches', async (t) => {
   const { dir, film, opts } = setup(t)
   const options = { ...opts, batchSize: 64 }
@@ -75,6 +115,31 @@ test('irregular cuts adopt the validated stream and fresh chunks match independe
   assert.equal(reused.encodedFrames, 0)
   assert.ok(compare(edit.output, reused.output, film.frameCount, 0).exact)
 })
+test('checkpoints count repeated placements only after their source is reusable', async (t) => {
+  const { dir, project, opts } = setup(t)
+  const a = { ...project.clips[0].scene, duration: 2 }
+  const b = { ...project.clips[1].scene, duration: 2 }
+  const film = compileProject({ ...project, clips: [clip(a), clip(b), clip(b, { id: 'repeat' })] }, dir)
+  const output = join(dir, 'repeat.mp4')
+  const checkpoints = []
+  const onCheckpoint = ({ frames, total }) => checkpoints.push([frames, total])
+  const first = await render(film, { output, onCheckpoint }, opts)
+  assert.deepEqual(checkpoints, [
+    [40, 120],
+    [120, 120],
+  ])
+  assert.equal(first.encodedFrames, 80)
+  assert.equal(first.duplicateFrames, 40)
+
+  checkpoints.length = 0
+  film.shots[0].source.data = 12
+  const changed = await render(film, { output, onCheckpoint }, opts)
+  assert.deepEqual(checkpoints, [[120, 120]])
+  assert.equal(changed.cachedFrames, 40)
+  assert.equal(changed.duplicateFrames, 40)
+  assert.equal(changed.encodedFrames, 40)
+})
+
 test('native provider resumes a canceled export and validates a clean second process', async (t) => {
   const { dir, film, file, opts } = setup(t)
   const out = join(dir, 'result.mp4')

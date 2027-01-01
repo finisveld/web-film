@@ -117,7 +117,6 @@ export function openSession(input: Film, options: Options = {}) {
     let strategy: 'reuse' | 'incremental' | 'continuous' | 'dense' = 'reuse'
     let cachedFrames = 0,
       duplicateFrames = 0,
-      completed = 0,
       batch = 0
     let fallback: string | undefined
     let comparison: ReturnType<typeof compare> | undefined
@@ -158,11 +157,19 @@ export function openSession(input: Film, options: Options = {}) {
       const sources = new Map<number, number>()
       const pending: Block[] = [],
         unique = new Map<string, number>()
+      // Repeated placements become reusable together with their source, which
+      // may still be waiting on a different renderer at an earlier checkpoint.
+      const repeats = new Map<number, number>()
+      let reusable = 0
+      function remember(b: Block, hit: { piece: Piece; id: string }) {
+        pieces.set(b.start, hit.piece)
+        objects.set(b.start, hit.id)
+        reusable += size(b) + (repeats.get(b.start) ?? 0)
+      }
       function lookup(b: Block) {
         const hit = timed('cacheMs', () => cache?.lookup(before.key(b), size(b)))
         if (!hit) return false
-        pieces.set(b.start, hit.piece)
-        objects.set(b.start, hit.id)
+        remember(b, hit)
         cachedFrames += size(b)
         return true
       }
@@ -173,6 +180,8 @@ export function openSession(input: Film, options: Options = {}) {
         sources.set(b.start, first ?? b.start)
         if (first !== undefined) {
           duplicateFrames += size(b)
+          if (pieces.has(first)) reusable += size(b)
+          else repeats.set(first, (repeats.get(first) ?? 0) + size(b))
           continue
         }
         unique.set(key, b.start)
@@ -241,11 +250,8 @@ export function openSession(input: Film, options: Options = {}) {
         timed('cacheMs', () => {
           pack.forEach((b, i) => {
             const piece = encoded[i]!
-            if (cache) {
-              const stored = cache.commitPiece(before.key(b), piece)
-              objects.set(b.start, stored.id)
-              pieces.set(b.start, stored.piece)
-            } else pieces.set(b.start, piece)
+            if (cache) remember(b, cache.commitPiece(before.key(b), piece))
+            else pieces.set(b.start, piece)
           })
           cache?.sample(
             timingProfile(before.identity.profile, film.backend, settings.workers),
@@ -265,9 +271,8 @@ export function openSession(input: Film, options: Options = {}) {
         if (path === candidate) strategy = job.dense ? 'dense' : complete ? 'continuous' : 'incremental'
         if (cache) {
           if (!adopted) rmSync(file, { force: true })
-          completed += result.frames
           job.onCheckpoint?.({
-            frames: completed + cachedFrames + duplicateFrames,
+            frames: reusable,
             total: p.uniqueFrames,
             batches: batch,
           })

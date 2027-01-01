@@ -30,7 +30,7 @@ interface Packet {
   flags: string
 }
 
-function codecConfig(dump: string) {
+export function codecConfig(dump: string) {
   const hex = dump
     .split('\n')
     .map((line) => line.split(': ')[1]?.split('  ')[0]?.replaceAll(' ', '') ?? '')
@@ -41,7 +41,7 @@ function codecConfig(dump: string) {
   const end = 8 + b.readUInt16BE(6)
   if (end + 3 >= b.length || b[end] !== 1) throw new Incompatible('Expected one PPS')
   const stop = end + 3 + b.readUInt16BE(end + 1)
-  if (stop > b.length || (b[8]! & 31) !== 7 || (b[end + 3]! & 31) !== 8)
+  if (stop === end + 3 || stop > b.length || (b[8]! & 31) !== 7 || (b[end + 3]! & 31) !== 8)
     throw new Incompatible('Invalid AVC parameter sets')
   return { sps: b.subarray(8, end), pps: b.subarray(end + 3, stop) }
 }
@@ -62,15 +62,18 @@ function read(file: string, offset: number, size: number) {
   }
 }
 
-function idr(sample: Buffer) {
-  for (let i = 0; i + 4 < sample.length; ) {
+export function idr(sample: Buffer) {
+  let found = false
+  for (let i = 0; i < sample.length; ) {
+    if (sample.length - i < 5) return false
     const size = sample.readUInt32BE(i)
     if (size === 0 || i + size + 4 > sample.length) return false
     const type = sample[i + 4]! & 31
-    if (type >= 1 && type <= 5) return type === 5
+    if (type >= 1 && type < 5) return false
+    if (type === 5) found = true
     i += size + 4
   }
-  return false
+  return found
 }
 
 function probe(file: string, film: Film, frames: number) {
@@ -313,6 +316,16 @@ export function compare(
   start: number,
   onDifference?: (frame: number) => void
 ) {
+  // PSNR can repeat a missing tail or stop at the shorter input. Check both
+  // MP4 sample counts independently before comparing the decoded frames.
+  for (const file of [reference, candidate]) {
+    const count = execFileSync(
+      'ffprobe',
+      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', file],
+      { encoding: 'utf8', windowsHide: true }
+    )
+    if (Number(count.trim()) !== frames) throw Error('Unexpected video frame count for comparison')
+  }
   const output = execFileSync(
     'ffmpeg',
     [
@@ -325,7 +338,7 @@ export function compare(
       '-i',
       candidate,
       '-filter_complex',
-      '[0:v][1:v]psnr=stats_file=-',
+      '[0:v:0][1:v:0]psnr=stats_file=-:shortest=1',
       '-an',
       '-f',
       'null',

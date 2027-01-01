@@ -22,10 +22,10 @@ The example contains 270 frames at 30 fps. Three 60-frame blocks show a single p
 
 ## Start an independent project
 
-Use a reviewed exact version and commit the lockfile. The candidate channel uses `next`. Stable releases use `latest`.
+Check the candidate version with `npm view @finisveld/web-film@next version`. Use a reviewed exact version and commit the lockfile. Stable releases use `latest`.
 
 ```sh
-npx @finisveld/web-film@0.3.0-rc.0 init first-light
+npx @finisveld/web-film@0.3.0-rc.1 init first-light
 cd first-light
 npm install
 npm run --silent film -- status --json
@@ -34,7 +34,7 @@ npm run --silent film -- verify title --quality preview --json
 
 The starter pins the CLI's own version. It creates a scene, configuration, scripts and agent instructions in a new directory. To use a local build, run `npm pack` and pass its path to `node dist/cli.js init ../first-light --package <archive.tgz>`. The local mode copies the archive under its SHA-256 digest.
 
-For an existing project use `npm install -D -E @finisveld/web-film@0.3.0-rc.0` and add `seek2mp4@0.2.12` only for browser capture. Native projects declare their own surface library. Install the same version of the CLI and SDK in the project. See the [release workflow](https://github.com/finisveld/web-film/blob/main/RELEASING.md) for publishing and recovery.
+For an existing project use `npm install -D -E @finisveld/web-film@0.3.0-rc.1` and add `seek2mp4@0.2.12` only for browser capture. Native projects declare their own surface library. Install the same version of the CLI and SDK in the project. See the [release workflow](https://github.com/finisveld/web-film/blob/main/RELEASING.md) for publishing and recovery.
 
 ## Author scenes
 
