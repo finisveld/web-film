@@ -78,6 +78,25 @@ test('comparison rejects missing and extra frames even if every pixel is identic
   }
   const full = solid(12)
   assert.ok(compare(full, full, 12, 37).exact)
+  const fragmented = join(dir, 'fragmented.mp4')
+  execFileSync(
+    'ffmpeg',
+    [
+      '-v',
+      'error',
+      '-nostdin',
+      '-i',
+      full,
+      '-c',
+      'copy',
+      '-movflags',
+      '+frag_keyframe+empty_moov',
+      fragmented,
+    ],
+    { windowsHide: true }
+  )
+  assert.ok(compare(fragmented, full, 12, 37).exact)
+  assert.throws(() => compare(fragmented, full, 11, 37), /frame count/)
   for (const other of [solid(11), solid(13)]) {
     for (const [a, b] of [
       [full, other],

@@ -309,6 +309,33 @@ export function decodeFrame(video: string, png: string, frame = 0) {
   )
 }
 
+// Regular MP4s have an indexed count. A fragmented stream can lack that
+// index, so only pay for a full decoded count when the cheap probe is empty.
+function comparisonCount(file: string) {
+  function probeCount(decode: boolean) {
+    const field = decode ? 'nb_read_frames' : 'nb_frames'
+    const raw = execFileSync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-select_streams',
+        'v:0',
+        ...(decode ? ['-count_frames'] : []),
+        '-show_entries',
+        'stream=' + field,
+        '-of',
+        'json',
+        file,
+      ],
+      { encoding: 'utf8', windowsHide: true }
+    )
+    return JSON.parse(raw).streams[0]?.[field]
+  }
+  const count = probeCount(false)
+  return Number(count === undefined || count === 'N/A' ? probeCount(true) : count)
+}
+
 export function compare(
   reference: string,
   candidate: string,
@@ -319,12 +346,7 @@ export function compare(
   // PSNR can repeat a missing tail or stop at the shorter input. Check both
   // MP4 sample counts independently before comparing the decoded frames.
   for (const file of [reference, candidate]) {
-    const count = execFileSync(
-      'ffprobe',
-      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames', '-of', 'csv=p=0', file],
-      { encoding: 'utf8', windowsHide: true }
-    )
-    if (Number(count.trim()) !== frames) throw Error('Unexpected video frame count for comparison')
+    if (comparisonCount(file) !== frames) throw Error('Unexpected video frame count for comparison')
   }
   const output = execFileSync(
     'ffmpeg',
