@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
+import { Worker } from 'node:worker_threads'
 import { join } from 'node:path'
 import { snapshot } from '../dist/cache.js'
 import { CacheStore, objectPath, storage } from '../dist/store.js'
@@ -13,6 +15,40 @@ function workspace(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   return dir
 }
+
+test('a new cache can enter WAL mode while another process finishes its first write', async (t) => {
+  const dir = workspace(t)
+  const writer = new DatabaseSync(join(dir, 'index-v2.sqlite'))
+  const worker = new Worker(
+    `const { parentPort, workerData } = require('node:worker_threads')
+     import(workerData.module).then(({ CacheStore }) => {
+       parentPort.postMessage('opening')
+       const cache = new CacheStore(workerData.dir)
+       require('node:assert/strict').equal(cache.db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal')
+       cache.close()
+     })`,
+    { eval: true, workerData: { dir, module: new URL('../dist/store.js', import.meta.url).href } }
+  )
+  try {
+    writer.exec('CREATE TABLE first_writer(id INTEGER); BEGIN IMMEDIATE')
+    await new Promise((resolve, reject) => {
+      let release
+      worker.once('message', () => {
+        release = setTimeout(() => writer.exec('COMMIT'), 250)
+      })
+      worker.once('error', reject)
+      worker.once('exit', (code) => {
+        clearTimeout(release)
+        if (code === 0) resolve()
+        else reject(Error('Cache opener exited with code ' + code))
+      })
+    })
+    assert.equal(writer.prepare('SELECT COUNT(*) AS n FROM jobs').get().n, 0)
+  } finally {
+    await worker.terminate()
+    writer.close()
+  }
+})
 
 test('unnamed holds isolate bad boundaries without invalidating distant intervals', (t) => {
   const dir = workspace(t)

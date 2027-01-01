@@ -131,6 +131,27 @@ function alive(pid: number) {
   }
 }
 
+// During the initial switch to WAL, SQLite can return SQLITE_BUSY immediately
+// without invoking its busy handler. Only retry that idempotent operation.
+function enterWal(db: DatabaseSync) {
+  const deadline = performance.now() + 15_000
+  let delay = 8
+  const sleeper = new Int32Array(new SharedArrayBuffer(4))
+  db.exec('PRAGMA busy_timeout=0')
+  for (;;) {
+    try {
+      db.exec('PRAGMA journal_mode=WAL')
+      return
+    } catch (error) {
+      const left = deadline - performance.now()
+      const code = (error as { errcode?: number }).errcode
+      if (code === undefined || (code & 255) !== 5 || left <= 0) throw error
+      Atomics.wait(sleeper, 0, 0, Math.min(left, delay))
+      delay = Math.min(delay * 2, 200)
+    }
+  }
+}
+
 /** An open store owns all claims and read leases acquired through it. */
 export class CacheStore {
   readonly db: DatabaseSync
@@ -142,10 +163,10 @@ export class CacheStore {
     this.settings = typeof options === 'string' ? storage(options) : limits(options)
     mkdirSync(this.settings.directory, { recursive: true })
     this.db = new DatabaseSync(join(this.settings.directory, 'index-v2.sqlite'))
-    this.db.exec(
-      'PRAGMA busy_timeout=15000; PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;'
-    )
-    this.db.exec(`
+    try {
+      enterWal(this.db)
+      this.db.exec('PRAGMA busy_timeout=15000; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;')
+      this.db.exec(`
       CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY,bytes INTEGER NOT NULL,used INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS actions(action TEXT PRIMARY KEY,object TEXT REFERENCES objects(id) ON DELETE CASCADE,frames INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS action_object ON actions(object);
@@ -162,10 +183,14 @@ export class CacheStore {
       CREATE TABLE IF NOT EXISTS blocked(action TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS samples(profile TEXT,frames INTEGER,ms INTEGER);
     `)
-    this.tx(() => {
-      this.sweep()
-      this.sql('INSERT INTO jobs VALUES(?,?,?)').run(this.owner, process.pid, Date.now() + ttl)
-    })
+      this.tx(() => {
+        this.sweep()
+        this.sql('INSERT INTO jobs VALUES(?,?,?)').run(this.owner, process.pid, Date.now() + ttl)
+      })
+    } catch (error) {
+      this.db.close()
+      throw error
+    }
     this.timer = setInterval(
       () => this.sql('UPDATE jobs SET expires=? WHERE owner=?').run(Date.now() + ttl, this.owner),
       ttl / 4
