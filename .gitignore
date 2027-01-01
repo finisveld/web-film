@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.web-film/
+*.mp4
+*.tgz
+*.log
+.env*
+.web-film-*/

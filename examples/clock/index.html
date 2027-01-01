@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Night shift</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#081d29;color:#e3e7da;font:18px/1.4 system-ui}
+main {width:1280px;height:720px;padding:64px 76px;position:relative;overflow:hidden}
+header,footer {display:flex;justify-content:space-between;letter-spacing:4px;font-size:14px}
+header {border-bottom:1px solid #60757b;padding-bottom:20px}
+footer {position:absolute;left:76px;right:76px;bottom:60px}
+h1 {font:normal 108px/.99 Georgia,serif;letter-spacing:-4px;margin:117px 0 26px}
+#time {font:42px monospace;color:#fba263}
+#cursor {background:currentColor;display:inline-block;width:19px;height:4px}
+svg {position:absolute;right:66px;top:109px}
+</style>
+</head>
+<body>
+<main>
+<header><span>NIGHT SHIFT</span><span>STATION 04</span></header>
+<h1>Before<br>the hour</h1>
+<div id="time"><span id="readout">23:59:58</span><i id="cursor"></i></div>
+<svg width="510" height="510" viewBox="-255 -255 510 510" fill="none" stroke="#728e94">
+  <circle r="230"/><circle r="186" stroke-dasharray="1 6"/><circle r="92"/>
+  <path d="M-243 0H243M0 -243V243"/>
+  <g id="ticks"></g>
+  <g id="hand" stroke="#fba263" fill="#fba263">
+    <path d="M0 30V-204" stroke-width="3"/>
+    <circle cy="-186" r="11"/><circle r="6"/>
+  </g>
+</svg>
+<footer><span>00 &nbsp; / &nbsp; 01</span><span id="caption">WAITING FOR MIDNIGHT</span></footer>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+for(let i=0; i<60; i++) {
+  const tick = document.createElementNS('http://www.w3.org/2000/svg','path')
+  tick.setAttribute('d', i%5 === 0 ? 'M0 -222v20' : 'M0 -222v6')
+  tick.setAttribute('transform','rotate('+i*6+')')
+  $('ticks').append(tick)
+}
+window.film = {
+  fps:30, frameCount:270, ready:document.fonts.ready,
+  seekFrame(frame) {
+    const elapsed = Math.min(60, Math.max(0, frame-180))
+    $('hand').setAttribute('transform','rotate('+(-12+elapsed/5)+')')
+    $('readout').textContent = elapsed < 30 ? '23:59:58' : elapsed < 60 ? '23:59:59' : '00:00:00'
+    $('cursor').style.opacity = elapsed < 60 ? '0' : String(Math.floor((frame-240)/10)%2)
+    $('caption').textContent = elapsed === 60 ? 'A NEW DAY' : 'WAITING FOR MIDNIGHT'
+  }
+}
+window.film.seekFrame(0)
+</script>
+</body>
+</html>

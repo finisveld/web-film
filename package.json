@@ -1,0 +1,49 @@
+{
+  "name": "@finisveld/web-film",
+  "version": "0.1.0",
+  "description": "Render a seekable web page to a repeatable film with shot previews and encoded segment reuse.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "bin": {
+    "web-film": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist/*.js",
+    "dist/*.d.ts",
+    "examples/clock/index.html",
+    "examples/clock/web-film.config.mjs",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "setup": "seek2mp4 setup",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:render": "npm run build && node --test test/render.integration.mjs",
+    "prepack": "npm run build",
+    "format": "prettier --write src test examples/clock/web-film.config.mjs",
+    "format:check": "prettier --check src test examples/clock/web-film.config.mjs"
+  },
+  "dependencies": {
+    "seek2mp4": "0.2.12"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "prettier": "3.6.2",
+    "typescript": "6.0.3"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/finisveld/web-film.git"
+  },
+  "homepage": "https://github.com/finisveld/web-film"
+}
