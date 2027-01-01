@@ -8,6 +8,7 @@ import {
   CacheStore,
   compileProject,
   clip,
+  openSession,
   render,
   compare,
   proof,
@@ -48,6 +49,46 @@ function setup(t) {
   writeFileSync(file, JSON.stringify(film))
   return { dir, film, file, opts: { dir, encoder, cache: join(dir, 'cache'), batchSize: 1 }, project }
 }
+test('every close caller observes a surface disposal failure after delivery', async (t) => {
+  const { dir, project, opts } = setup(t)
+  writeFileSync(
+    join(dir, 'surface.mjs'),
+    `export function createSurface({width,height}) {
+      const bytes = new Uint8Array(width * height * 4)
+      return {
+        data() { return bytes },
+        async dispose() { throw Error('Surface disposal failed') }
+      }
+    }`
+  )
+  const output = join(dir, 'delivered.mp4')
+  const film = compileProject(project, dir)
+  const options = { ...opts, workers: 1 }
+  const session = openSession(film, options)
+  const range = { from: 0, to: 40, incremental: true }
+  try {
+    const fresh = await session.render({ ...range, output })
+    assert.equal(fresh.encodedFrames, 40)
+    const delivered = readFileSync(output)
+    assert.ok(delivered.length)
+    const [first, second] = await Promise.allSettled([session.close(), session.close()])
+    assert.equal(first.status, 'rejected')
+    assert.match(first.reason.message, /Surface disposal failed/)
+    assert.equal(second.status, 'rejected')
+    assert.equal(second.reason, first.reason)
+    assert.deepEqual(readFileSync(output), delivered)
+    await assert.rejects(session.close(), /Surface disposal failed/)
+  } finally {
+    await session.close().catch(() => {})
+  }
+  // A fresh session can assemble the delivered block without opening the failing surface.
+  const next = await render(film, { ...range, output: join(dir, 'cached.mp4') }, options)
+  assert.equal(next.strategy, 'reuse')
+  assert.equal(next.encodedFrames, 0)
+  assert.equal(next.cachedFrames, 40)
+  assert.ok(compare(output, next.output, 40, 0).exact)
+})
+
 test('comparison rejects missing and extra frames even if every pixel is identical', (t) => {
   const { dir } = setup(t)
   const solid = (frames) => {

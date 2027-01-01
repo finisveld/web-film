@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { resolveProfile } from '../dist/index.js'
+import { openSession, resolveProfile } from '../dist/index.js'
 
 const browser = {
   backend: 'browser',
@@ -22,6 +22,36 @@ const canvas = {
     },
   ],
 }
+
+test('concurrent closes wait for the same cleanup and prevent immediate reuse', async () => {
+  const session = openSession(browser, { encoder: 'x264' })
+  const order = []
+  const first = session.close().then(() => order.push('first'))
+  const second = session.close().then(() => order.push('second'))
+  await Promise.all([
+    first,
+    second,
+    assert.rejects(session.render({ output: 'unused.mp4' }), /while open/),
+    assert.rejects(session.warm({}), /while open/),
+  ])
+  assert.deepEqual(order, ['first', 'second'])
+  await session.close()
+})
+
+test('a rejected close during a job does not close the session', async () => {
+  const session = openSession(browser, { encoder: 'x264' })
+  try {
+    const invalid = () => session.render({ output: 'unused.mp4', dense: true, incremental: true })
+    const busy = invalid()
+    await Promise.all([
+      assert.rejects(session.close(), /Await the current render/),
+      assert.rejects(busy, /Choose dense or incremental/),
+    ])
+    await assert.rejects(invalid(), /Choose dense or incremental/)
+  } finally {
+    await session.close()
+  }
+})
 
 function settings(film, options = {}) {
   return resolveProfile(film, { ...options, encoder: 'x264' }).settings

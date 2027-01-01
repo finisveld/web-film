@@ -189,7 +189,7 @@ try {
 }
 ```
 
-Pass an AbortSignal to a render job to cancel it. A session accepts one active job. The SDK also exposes `render`, `frames`, `warm`, `proof`, `master`, `serveStudio`, `manageCache`, `inspect` and `compare`.
+Pass an AbortSignal to a render job to cancel it. A session accepts one active job. Wait for the job to settle before calling `close()`. Concurrent callers wait for the same cleanup and receive the same outcome. The SDK also exposes `render`, `frames`, `warm`, `proof`, `master`, `serveStudio`, `manageCache`, `inspect` and `compare`.
 
 ## Cache and recovery
 

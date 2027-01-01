@@ -57,8 +57,8 @@ export function openSession(input: Film, options: Options = {}) {
   const { dir, settings, profile, cache, seconds, batchSize } = resolveProfile(film, options)
   const root = mkdtempSync(join(tmpdir(), 'web-film-'))
   let engine: Engine | undefined, suffix: Engine | undefined
-  let busy = false,
-    closed = false
+  let busy = false
+  let closing: Promise<void> | undefined
   async function worker(body: boolean) {
     if (body)
       return (suffix ??= (await import('./browser.js')).browserCapture(
@@ -427,7 +427,7 @@ export function openSession(input: Film, options: Options = {}) {
   }
   return {
     async warm(job: Selection & Pick<Job, 'signal' | 'onCheckpoint'>) {
-      if (busy || closed) throw Error('A renderer session accepts one job at a time while open')
+      if (busy || closing) throw Error('A renderer session accepts one job at a time while open')
       busy = true
       try {
         const { output, manifest, comparison, fallback, ...result } = await run(
@@ -440,7 +440,7 @@ export function openSession(input: Film, options: Options = {}) {
       }
     },
     async render(job: Job) {
-      if (busy || closed) throw Error('A renderer session accepts one job at a time while open')
+      if (busy || closing) throw Error('A renderer session accepts one job at a time while open')
       busy = true
       try {
         return await run(job)
@@ -448,19 +448,20 @@ export function openSession(input: Film, options: Options = {}) {
         busy = false
       }
     },
-    async close() {
-      if (closed) return
-      if (busy) throw Error('Await the current render before closing')
-      closed = true
-      try {
+    close() {
+      if (busy) return Promise.reject(Error('Await the current render before closing'))
+      // Publish the shared promise before invoking either backend's cleanup.
+      return (closing ??= Promise.resolve().then(async () => {
         try {
-          await engine?.close()
+          try {
+            await engine?.close()
+          } finally {
+            await suffix?.close()
+          }
         } finally {
-          await suffix?.close()
+          rmSync(root, { recursive: true, force: true })
         }
-      } finally {
-        rmSync(root, { recursive: true, force: true })
-      }
+      }))
     },
   }
 }
