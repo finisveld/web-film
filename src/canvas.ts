@@ -125,7 +125,7 @@ export function canvasCapture(film: Film, dir: string, settings: Settings) {
           '+faststart',
           file,
         ],
-        { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true, signal }
+        { stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true, signal, killSignal: 'SIGKILL' }
       )
       let detail = '',
         error: Error | undefined
@@ -183,7 +183,10 @@ export function canvasCapture(film: Film, dir: string, settings: Settings) {
           pipeMs: Math.round(pipe),
         }
       } catch (e) {
-        if (child.exitCode === null) child.kill()
+        // FFmpeg can stay blocked on its first pipe read after SIGTERM on Unix.
+        // The incomplete stream lives in staging and must never be finalized.
+        child.stdin.destroy()
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
         await done
         // Drain the shared surface before disposing it. Discard pending worker jobs on failure.
         await seeking?.catch(() => {})
