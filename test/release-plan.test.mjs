@@ -28,6 +28,12 @@ function metadata(latest, ...others) {
   return { name, versions, 'dist-tags': { latest } }
 }
 
+function metadataWithNext(latest, next) {
+  const data = metadata(latest, next)
+  data['dist-tags'].next = next
+  return data
+}
+
 function reply(body, status = 200) {
   return async () => Response.json(body, { status })
 }
@@ -85,7 +91,98 @@ test('a definitive npm 404 allows a first stable release', async (t) => {
   })
 })
 
-test('protects latest numerically without blocking next or reruns', async (t) => {
+async function firstRcUpload(t, version = '0.2.0-rc.1') {
+  const cwd = await workspace(t)
+  const pkg = manifest(version)
+  const output = join(cwd, 'outputs')
+  const tarball = join(cwd, 'first-upload.tgz')
+  const bytes = Buffer.from([0x1f, 0x8b, 0x00, 0xff])
+  await writeFile(join(cwd, 'package.json'), JSON.stringify(pkg))
+  await writeFile(tarball, bytes)
+  await writeFile(output, '')
+  const retry = (data) => main({ cwd, output, args: ['--tarball', tarball], fetchImpl: reply(data) })
+  const hash = createHash('sha512').update(bytes).digest('base64')
+  return { version, integrity: `sha512-${hash}`, tarball, output, retry }
+}
+
+test('pending npm scan: stop without issuing a publish plan', async (t) => {
+  const { output, retry } = await firstRcUpload(t)
+  // A 200 with only the scan placeholder is not a free version. Wait and
+  // recheck the registry with the saved tarball instead of uploading again.
+  await assert.rejects(retry(metadata('0.0.0-stage')), /npm latest version/)
+  assert.equal(await readFile(output, 'utf8'), '')
+})
+
+test('latest and next on the same RC: skip an identical retry', async (t) => {
+  const { version, integrity, tarball, output, retry } = await firstRcUpload(t)
+  const data = metadataWithNext(version, version)
+  data.versions[version].dist = { integrity }
+
+  // Leave both registry tags alone. The RC's intended channel is still next.
+  await retry(data)
+  const plan = await readFile(output, 'utf8')
+  assert.deepEqual(plan.split('\n'), [
+    `name=${name}`,
+    `version=${version}`,
+    'tag=next',
+    'already_published=true',
+    'should_publish=false',
+    '',
+  ])
+
+  // A rebuild with different bytes must stop for investigation, not skip.
+  await writeFile(tarball, 'changed')
+  await assert.rejects(retry(data), /integrity/)
+  assert.equal(await readFile(output, 'utf8'), plan)
+})
+
+test('next orders rc.9 and rc.10 numerically when latest lags', async (t) => {
+  const cwd = await workspace(t)
+  const plan = (version, next) => {
+    const fetchImpl = reply(metadataWithNext('0.3.0-rc.0', next))
+    return planRelease(manifest(version), { cwd, fetchImpl })
+  }
+  const rc9 = '0.3.0-rc.9'
+  const rc10 = '0.3.0-rc.10'
+  await assert.rejects(plan(rc9, rc10), /move next backwards/)
+  await assert.rejects(plan(rc10, '0.4.0-rc.0'), /move next backwards/)
+  assert.deepEqual(await plan(rc10, rc9), {
+    name,
+    version: rc10,
+    tag: 'next',
+    alreadyPublished: false,
+  })
+})
+
+test('a stable latest closes its RC line even if next lags', async (t) => {
+  const cwd = await workspace(t)
+  const fetchImpl = reply(metadataWithNext('0.3.0', '0.3.0-rc.0'))
+  const plan = (version) => planRelease(manifest(version), { cwd, fetchImpl })
+  await assert.rejects(plan('0.3.0-rc.1'), /behind latest/)
+  assert.equal((await plan('0.3.1-rc.0')).tag, 'next')
+})
+
+test('recovering the archived latest RC does not rewind next', async (t) => {
+  const upload = await firstRcUpload(t, '0.3.0-rc.0')
+  const data = metadataWithNext(upload.version, '0.3.0-rc.1')
+  data.versions[upload.version].dist = { integrity: upload.integrity }
+  await upload.retry(data)
+  const plan = await readFile(upload.output, 'utf8')
+  assert.match(plan, /tag=next\nalready_published=true\nshould_publish=false\n$/)
+
+  await writeFile(upload.tarball, 'different bytes')
+  await assert.rejects(upload.retry(data), /integrity/)
+  assert.equal(await readFile(upload.output, 'utf8'), plan)
+})
+
+test('rejects malformed next even when the version entry exists', async (t) => {
+  const { retry, output } = await firstRcUpload(t, '0.3.0-rc.2')
+  const data = metadataWithNext('0.3.0-rc.0', '0.3.0-rc.01')
+  await assert.rejects(retry(data), /npm next version/)
+  assert.equal(await readFile(output, 'utf8'), '')
+})
+
+test('protects latest numerically without blocking reruns', async (t) => {
   const cwd = await workspace(t)
   const fetchImpl = reply(metadata('1.10.2', '1.9.0'))
   const plan = (version) => planRelease(manifest(version), { cwd, fetchImpl })
@@ -96,12 +193,12 @@ test('protects latest numerically without blocking next or reruns', async (t) =>
   assert.equal((await plan('2.0.0')).alreadyPublished, false)
   assert.equal((await plan('1.9.0')).alreadyPublished, true)
   assert.equal((await plan('1.10.2')).alreadyPublished, true)
-  assert.equal((await plan('1.9.1-rc.0')).tag, 'next')
+  await assert.rejects(plan('1.9.1-rc.0'), /behind latest/)
 })
 
 test('allows stable promotion from an RC or a next-only package', async (t) => {
   const cwd = await workspace(t)
-  const data = metadata('1.2.3-rc.10')
+  const data = metadataWithNext('1.2.3-rc.10', '1.3.0-rc.0')
   const plan = () => planRelease(manifest('1.2.3'), { cwd, fetchImpl: reply(data) })
   assert.equal((await plan()).tag, 'latest')
   data['dist-tags'] = { next: '1.2.3-rc.10' }

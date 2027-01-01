@@ -15,9 +15,19 @@ function parseVersion(value, source) {
     throw new Error(`Expected ${source} version X.Y.Z or X.Y.Z-rc.N`)
   }
   return {
+    version: value,
     core: match.slice(1, 4).map(BigInt),
-    tag: match[4] === undefined ? 'latest' : 'next',
+    rc: match[4] === undefined ? null : BigInt(match[4]),
   }
+}
+
+function isEarlier(candidate, current) {
+  for (const [i, part] of candidate.core.entries()) {
+    if (part !== current.core[i]) return part < current.core[i]
+  }
+  // A stable release sorts after every RC of the same core.
+  if (candidate.rc === null) return false
+  return current.rc === null || candidate.rc < current.rc
 }
 
 function validatePackage(pkg) {
@@ -75,7 +85,8 @@ async function readRegistry(fetchImpl) {
       throw new Error('Inconsistent npm registry version metadata')
     }
   }
-  return { versions, latest: tags.latest }
+  const parseTag = (tag) => (Object.hasOwn(tags, tag) ? parseVersion(tags[tag], `npm ${tag}`) : null)
+  return { versions, latest: parseTag('latest'), next: parseTag('next') }
 }
 
 async function tarballIntegrity(cwd, version, tarball) {
@@ -90,21 +101,25 @@ async function tarballIntegrity(cwd, version, tarball) {
 }
 
 export async function planRelease(pkg, { cwd = process.cwd(), tarball, fetchImpl = fetch } = {}) {
-  const { core, tag } = validatePackage(pkg)
-  const { version } = pkg
+  const candidate = validatePackage(pkg)
+  const { version, rc } = candidate
+  const tag = rc === null ? 'latest' : 'next'
   const integrity = await tarballIntegrity(cwd, version, tarball)
-  const { versions, latest } = await readRegistry(fetchImpl)
-  const current = latest === undefined ? null : parseVersion(latest, 'npm latest').core
+  const { versions, latest, next } = await readRegistry(fetchImpl)
   const alreadyPublished = Object.hasOwn(versions, version)
   if (alreadyPublished && integrity && versions[version].dist?.integrity !== integrity) {
     throw new Error(`Missing or mismatched integrity for ${name}@${version}`)
   }
 
-  // Only new stable releases move latest. A stable beats any RC of the same core.
-  if (!alreadyPublished && tag === 'latest' && current) {
-    const i = core.findIndex((part, index) => part !== current[index])
-    if (i !== -1 && core[i] < current[i]) {
-      throw new Error(`Refusing to move latest backwards from ${latest} to ${version}`)
+  // Retries of published versions never retag. Stable promotion ignores next.
+  if (!alreadyPublished) {
+    const current = tag === 'latest' ? latest : next
+    if (current && isEarlier(candidate, current)) {
+      throw new Error(`Refusing to move ${tag} backwards from ${current.version} to ${version}`)
+    }
+    // A stable publish can leave next pointing at an older RC (or absent).
+    if (tag === 'next' && latest && isEarlier(candidate, latest)) {
+      throw new Error(`Refusing to publish ${version} on next behind latest ${latest.version}`)
     }
   }
   return { name, version, tag, alreadyPublished }
