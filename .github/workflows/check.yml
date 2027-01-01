@@ -15,7 +15,12 @@ jobs:
           node-version: 24
           cache: npm
       - name: Install FFmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+            sudo apt-get "${opts[@]}" update -qq
+            sudo apt-get "${opts[@]}" install -y --no-install-recommends ffmpeg
+          fi
       - run: npm ci
       - run: npm run check:release
       - run: npm run format:check

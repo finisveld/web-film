@@ -13,11 +13,11 @@ Only the SDK, CLI, original example, skill and required notices belong in the np
 
 Publish checks and packs once on a hosted runner without publishing rights. It compares the actual archive with the build and explicit file list. A fresh project installs that archive, imports each public entry, calls both forms of init, renders native frames and checks zero-frame reuse. A separate job in the main-only `npm` environment verifies the archive digest, publishes with GitHub OIDC and compares npm integrity. Only the last job may write a GitHub release.
 
-The stable tag is `latest`. A candidate like `0.3.0-rc.0` uses `next`. For a dry rehearsal dispatch Publish from main with an empty version. For a deliberately approved retry supply the exact version on main. Existing versions must have identical integrity. Never overwrite a release or move the stable tag backwards. Recover a bad version with a new patch and temporarily pin known-good versions in consumers.
+The stable tag is `latest`. Publish candidates with `next`. On the first publication npm also assigned `latest` to `0.3.0-rc.0` and refused to delete the tag. Pin the exact candidate until the first stable release. Verify both tags with `npm dist-tag ls @finisveld/web-film`. For a dry rehearsal dispatch Publish from main with an empty version. For a deliberately approved retry supply the exact version on main. Existing versions must have identical integrity. Never overwrite a release or move the stable tag backwards. Recover a bad version with a new patch and temporarily pin known-good versions in consumers.
 
 ## Bootstrap
 
-Use Node 24 and npm 11.15 or newer for release administration. An npm owner with 2FA must bootstrap a new scoped package once. Use the verified archive, an explicit tag and public access. No account token belongs in GitHub secrets. After the first version exists, bind the exact workflow to the repository when ready for the first automated release.
+Use Node 24 and npm 11.15 or newer for release administration. An npm owner with 2FA must bootstrap a new scoped package once. Use the verified archive, an explicit tag and public access. No account token belongs in GitHub secrets. The registry may briefly expose a `0.0.0-stage` placeholder while it processes the package. Wait for the real version and verify its integrity before retrying. After the first version exists, bind the exact workflow to the repository when ready for the first automated release.
 
 ```sh
 npm trust github @finisveld/web-film --repo finisveld/web-film --file publish.yml --env npm --allow-publish
