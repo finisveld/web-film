@@ -94,6 +94,15 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
     throw Error('Preview-only sources cannot be mastered')
   if (!job.output || extname(job.output).toLowerCase() !== '.mp4') throw Error('Expected an MP4 master')
   const started = performance.now()
+  const elapsed = (since: number) => Math.round(performance.now() - since)
+  const finishTimings = {
+    prepareMs: 0,
+    pictureMs: 0,
+    muxMs: 0,
+    validationMs: 0,
+    verifyMs: 0,
+    deliveryMs: 0,
+  }
   const { dir, profile, cache } = resolveProfile(film, options)
   const output = resolve(job.output)
   const spec = film.finish ?? {}
@@ -142,7 +151,9 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
       if (
         manifest?.identity.full === visual.full &&
         !store.quarantined(visual.full) &&
-        !manifest.references.some((r) => store.blocked(r.action))
+        !manifest.references.some((r) => store.blocked(r.action)) &&
+        visual.current() &&
+        signature() === identity
       )
         return {
           output,
@@ -152,7 +163,10 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
           cachedFrames: film.frameCount,
           masterHit: true,
           checks: current.checks,
-          elapsedMs: Math.round(performance.now() - started),
+          runs: [],
+          strategy: 'reuse' as const,
+          finishTimings,
+          elapsedMs: elapsed(started),
         }
     } finally {
       store.close()
@@ -166,18 +180,21 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
     value.replaceAll('{work}', work).replaceAll('{picture}', picture).replaceAll('{master}', candidate)
   function run(args?: string[]) {
     job.signal?.throwIfAborted()
-    if (!args) return
+    if (!args) return 0
     if (!args.length) throw Error('Expected a Node script')
+    const start = performance.now()
     execFileSync(process.execPath, args.map(expand), {
       windowsHide: true,
       cwd: dir,
       stdio: ['ignore', 'pipe', 'inherit'],
       maxBuffer: 8 * 1024 * 1024,
     })
+    return elapsed(start)
   }
   const temp = receipt + '.' + randomUUID()
   try {
-    run(spec.prepare)
+    finishTimings.prepareMs = run(spec.prepare)
+    const pictureStart = performance.now()
     const result = await render(
       film,
       {
@@ -189,11 +206,19 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
       },
       options
     )
+    finishTimings.pictureMs = elapsed(pictureStart)
     if (job.check && !result.comparison?.exact)
       throw Error('Picture failed dense verification. Master unchanged.')
+    const muxStart = performance.now()
     mux(picture, candidate, spec, (arg) => resolve(dir, expand(arg)))
+    finishTimings.muxMs = elapsed(muxStart)
+    const validationStart = performance.now()
     const checks = inspectMaster(candidate, film, spec)
-    run(spec.verify)
+    finishTimings.validationMs = elapsed(validationStart)
+    const checksum = fileDigest(candidate)
+    finishTimings.verifyMs = run(spec.verify)
+    if (spec.verify && checksum !== fileDigest(candidate)) throw Error('Verification modified the candidate')
+    const deliveryStart = performance.now()
     if (snapshot(film, dir, profile).full !== visual.full || signature() !== identity)
       throw Error('Master inputs changed during finishing')
     const record = {
@@ -201,7 +226,7 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
       output,
       checks,
       manifest: result.manifest?.id,
-      checksum: fileDigest(candidate),
+      checksum,
       profile,
     }
     mkdirSync(receipts, { recursive: true })
@@ -218,6 +243,7 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
         store.close()
       }
     }
+    finishTimings.deliveryMs = elapsed(deliveryStart)
     return {
       output,
       receipt,
@@ -228,8 +254,11 @@ export async function master(film: Film, job: MasterJob, options: Options = {}) 
       encodedFrames: result.encodedFrames,
       cachedFrames: result.cachedFrames,
       timings: result.timings,
+      strategy: result.strategy,
+      runs: result.runs,
+      finishTimings,
       fallback: result.fallback,
-      elapsedMs: Math.round(performance.now() - started),
+      elapsedMs: elapsed(started),
     }
   } finally {
     rmSync(temp, { force: true })

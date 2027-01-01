@@ -1,3 +1,5 @@
+import { createPaintPool } from './paint-pool.js'
+import { pipeline } from './pipeline.js'
 import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -28,15 +30,23 @@ export async function surface(film: Film, dir: string) {
 
 export function canvasCapture(film: Film, dir: string, settings: Settings) {
   let active: Awaited<ReturnType<typeof surface>> | undefined
-  const { encoder } = settings
+  let pool: ReturnType<typeof createPaintPool> | undefined
+  const { encoder, workers = 1 } = settings
   return {
     async capture(blocks: Block[], file: string, _revision: string, signal?: AbortSignal) {
       signal?.throwIfAborted()
       const start = performance.now()
-      active ??= await surface(film, dir)
-      const { canvas, player } = active
+      if (workers > 1) pool ??= createPaintPool(film, dir, workers)
+      else active ??= await surface(film, dir)
       const setupMs = Math.round(performance.now() - start)
-      const gop = String(blocks[0]!.end - blocks[0]!.start)
+      // Keyframe timestamps are local to the encoded stream. A sparse batch skips cache hits.
+      let offset = 0
+      const cuts = blocks.map((block) => {
+        const timestamp = (offset / film.fps).toFixed(9)
+        offset += block.end - block.start
+        return timestamp
+      })
+      const gop = String(film.fps * 60)
       const level = { quality: 'p5', balanced: 'p4', fast: 'p2' }[settings.preset]
       const cpu = { quality: 'veryfast', balanced: 'superfast', fast: 'ultrafast' }[settings.preset]
       const qp = String(Math.max(settings.qp, 1))
@@ -52,8 +62,6 @@ export function canvasCapture(film: Film, dir: string, settings: Settings) {
               'constqp',
               '-qp',
               qp,
-              '-forced-idr',
-              '1',
               '-no-scenecut',
               '1',
               '-rc-lookahead',
@@ -108,7 +116,11 @@ export function canvasCapture(film: Film, dir: string, settings: Settings) {
           '-g',
           gop,
           '-keyint_min',
-          gop,
+          '1',
+          '-forced-idr',
+          '1',
+          '-force_key_frames',
+          cuts.join(','),
           '-movflags',
           '+faststart',
           file,
@@ -121,26 +133,42 @@ export function canvasCapture(film: Film, dir: string, settings: Settings) {
       child.stdin.on('error', (e) => (error = e))
       child.on('error', (e) => (error = e))
       const done = new Promise<number | null>((resolve) => child.once('close', resolve))
+      let seeking: Promise<void> | undefined
       let frames = 0,
         paint = 0,
         pipe = 0
       try {
-        for (const block of blocks)
-          for (let f = block.start; f < block.end; f++) {
-            signal?.throwIfAborted()
+        function* samples() {
+          for (const block of blocks) for (let f = block.start; f < block.end; f++) yield f
+        }
+        await pipeline(
+          samples(),
+          workers,
+          async (frame) => {
             if (error) throw error
             const first = performance.now()
-            await player.seekFrame(f)
-            const pixels = canvas.data()
+            let pixels: Uint8Array
+            if (pool) pixels = await pool.paint(frame, signal)
+            else {
+              seeking = active!.player.seekFrame(frame)
+              await seeking
+              seeking = undefined
+              pixels = active!.canvas.data()
+            }
             if (pixels.byteLength !== film.width * film.height * 4)
               throw Error('Expected a packed RGBA surface')
+            paint += performance.now() - first
+            return pixels
+          },
+          async (pixels) => {
             const wrote = performance.now()
-            // The bytes may point at a live Canvas buffer. Do not repaint until the pipe releases it.
+            if (error) throw error
             await new Promise<void>((ok, fail) => child.stdin.write(pixels, (e) => (e ? fail(e) : ok())))
-            paint += wrote - first
             pipe += performance.now() - wrote
             frames++
-          }
+          },
+          signal
+        )
         child.stdin.end()
         const code = await done
         signal?.throwIfAborted()
@@ -148,7 +176,7 @@ export function canvasCapture(film: Film, dir: string, settings: Settings) {
         return {
           frames,
           encoder,
-          workers: 1,
+          workers,
           ms: Math.round(performance.now() - start) - setupMs,
           setupMs,
           paintMs: Math.round(paint),
@@ -157,6 +185,13 @@ export function canvasCapture(film: Film, dir: string, settings: Settings) {
       } catch (e) {
         if (child.exitCode === null) child.kill()
         await done
+        // Drain the shared surface before disposing it. Discard pending worker jobs on failure.
+        await seeking?.catch(() => {})
+        if (pool) {
+          const interrupted = pool
+          pool = undefined
+          await interrupted.close()
+        }
         signal?.throwIfAborted()
         if (detail) throw Error('Canvas encoding failed. ' + detail.trim(), { cause: e })
         throw e
@@ -164,6 +199,7 @@ export function canvasCapture(film: Film, dir: string, settings: Settings) {
     },
     async close() {
       try {
+        await pool?.close()
         await active?.player.close()
       } finally {
         await active?.canvas.dispose?.()

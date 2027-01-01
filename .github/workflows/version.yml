@@ -1,0 +1,54 @@
+name: Prepare release
+on:
+  push:
+    branches: [main]
+    paths: ['.changeset/*.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-preparation
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Look for pending changes
+        id: changes
+        run: |
+          if find .changeset -name '*.md' ! -name README.md -print -quit | grep -q . ; then
+            echo 'pending=true' >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.changes.outputs.pending == 'true'
+        run: npm ci --ignore-scripts
+      - if: steps.changes.outputs.pending == 'true'
+        run: npm run version-packages
+      - name: Prepare a reviewable branch
+        if: steps.changes.outputs.pending == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          npm run check:release
+          version=$(node -p 'require("./package.json").version')
+          branch="release/web-film-$version-${GITHUB_SHA:0:10}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- package.json package-lock.json CHANGELOG.md .changeset
+          git diff --cached --check
+          git commit -m "Prepare Web Film $version"
+          gh auth setup-git
+          if ! git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null; then
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          echo "[Review Web Film $version](https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Or run \`npm run release:pr -- $branch\` in the project." >> "$GITHUB_STEP_SUMMARY"

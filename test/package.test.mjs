@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { allowedPackageFiles } from '../scripts/check-artifact.mjs'
 
 test(
   'the distributable contains only the SDK, CLI, docs and original example',
@@ -17,43 +18,7 @@ test(
       )
     )
     const names = pack.files.map((file) => file.path)
-    const allowed = [
-      'package.json',
-      'README.md',
-      'LICENSE',
-      'skills/web-film/SKILL.md',
-      'skills/web-film/agents/openai.yaml',
-      'examples/clock/index.html',
-      'examples/clock/web-film.config.mjs',
-    ]
-    for (const module of [
-      'index',
-      'cli',
-      'media',
-      'cache',
-      'page',
-      'plan',
-      'runtime',
-      'story',
-      'browser',
-      'canvas',
-      'compiler',
-      'finish',
-      'profile',
-      'proof',
-      'render',
-      'report',
-      'store',
-      'cache-cli',
-      'contract',
-      'studio',
-      'studio-client',
-      'studio-theme',
-      'scaffold',
-    ]) {
-      allowed.push('dist/' + module + '.js', 'dist/' + module + '.d.ts')
-    }
-    assert.deepEqual(names.sort(), allowed.sort())
+    assert.deepEqual(names.sort(), allowedPackageFiles().sort())
     assert.ok(readFileSync('dist/cli.js', 'utf8').startsWith('#!/usr/bin/env node'))
   }
 )

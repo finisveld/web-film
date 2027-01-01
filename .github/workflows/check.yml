@@ -17,9 +17,12 @@ jobs:
       - name: Install FFmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
       - run: npm ci
+      - run: npm run check:release
       - run: npm run format:check
       - run: npm test
-      - run: node --test test/canvas.integration.mjs
-        env:
-          WEB_FILM_TEST_ENCODER: x264
-      - run: npm pack --dry-run
+      - run: npm run test:native
+      - name: Pack once and install the exact archive
+        run: |
+          npm pack --ignore-scripts
+          node scripts/check-artifact.mjs finisveld-web-film-*.tgz
+          npm run test:package -- finisveld-web-film-*.tgz

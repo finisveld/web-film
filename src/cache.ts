@@ -9,16 +9,14 @@ import { partitionReader } from './story.js'
 import type { Film, Block } from './plan.js'
 
 const require = createRequire(import.meta.url)
-const local = (path: string) => fileURLToPath(new URL(path, import.meta.url))
+const codeDigest = (name: string) => fileDigest(fileURLToPath(new URL(`./${name}.js`, import.meta.url)))
 const common = [
   platform(),
   release(),
   arch(),
   hostname(),
   process.version,
-  ...['runtime', 'page', 'media', 'browser', 'canvas', 'plan', 'cache'].map((name) =>
-    fileDigest(local('./' + name + '.js'))
-  ),
+  ...['runtime', 'layers', 'media', 'plan', 'cache'].map(codeDigest),
 ]
 const machines = new Map<string, string>()
 
@@ -58,10 +56,12 @@ function systemFonts() {
 function machine(native: boolean) {
   const id = native ? 'canvas' : 'browser'
   if (!machines.has(id)) {
-    const backend: string[] = []
+    const backend = [codeDigest(id)]
+    if (native) backend.push(...['paint-worker', 'paint-pool', 'pipeline'].map(codeDigest))
     if (!native) {
       const path = dirname(fileURLToPath(import.meta.resolve('seek2mp4')))
       backend.push(
+        codeDigest('page'),
         fileDigest(join(path, 'index.js')),
         JSON.parse(readFileSync(require.resolve('electron/package.json', { paths: [path] }), 'utf8')).version
       )
@@ -114,6 +114,26 @@ export function hash(value: unknown) {
   return digest(JSON.stringify(value))
 }
 
+// Structured clone preserves values which JSON cache keys would collapse or omit.
+function checkData(value: unknown, seen = new Set<object>()) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return
+  if (typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0)) return
+  if (typeof value === 'object' && !seen.has(value)) {
+    seen.add(value)
+    const array = Array.isArray(value)
+    const keys = Object.keys(value)
+    if (
+      array
+        ? keys.length === value.length && keys.every((k, i) => String(i) === k)
+        : Object.getPrototypeOf(value) === Object.prototype
+    ) {
+      for (const key of keys) checkData((value as Record<string, unknown>)[key], seen)
+      return
+    }
+  }
+  throw Error('Expected plain JSON scene data without shared references or lossy values')
+}
+
 export type Evidence = Record<string, string>
 export interface Identity {
   version: number
@@ -163,6 +183,7 @@ export function snapshot(
     frameCount,
     namespace,
     compiled,
+    guards = [],
     reader,
     tail,
     ...visual
@@ -209,12 +230,18 @@ export function snapshot(
     if (source) {
       const { entry, data, ...clock } = source
       deps['local clock'] = hash([clock, name(entry)])
-      deps['scene data'] = hash([data, shot.revision])
+      if (data !== undefined) checkData(data)
+      if (source.dependencies) checkData(source.dependencies)
+      deps['scene data'] = hash([data !== undefined, data, shot.revision])
       add(deps, entry)
     } else deps['shot clock or revision'] = hash(rest)
     for (const file of inputs) add(deps, file)
     revisions[shot.id] = hash(deps)
   })
+  for (const file of guards) {
+    const path = resolve(dir, file)
+    if (!files.has(path)) files.set(path, fileDigest(path))
+  }
   for (const [file, expected] of Object.entries(compiled ?? {}))
     if (files.get(resolve(dir, file)) !== expected)
       throw Error('Compiled inputs changed. Rebuild the project before rendering.')
@@ -226,15 +253,15 @@ export function snapshot(
         revisions[shot.id] = hash(scenes[shot.id])
       }
   }
-  const full = hash([
+  const content = hash([
     base,
     reader?.source,
     reference?.full,
     tail?.start,
     frameCount,
     shots.map((s) => [s.id, s.start, s.end, revisions[s.id]]),
-    holds,
   ])
+  const full = hash([content, holds])
   const positions = Object.fromEntries(shots.map((s) => [s.id, [s.start, s.end] as [number, number]]))
   const holdEvidence = Object.fromEntries(
     shots.map((s) => [
@@ -273,7 +300,7 @@ export function snapshot(
     }
     const i = index.get(block.shots[0]!)
     const length = block.end - block.start
-    if (i === undefined) return hash([full, block.start, length])
+    if (i === undefined) return hash([content, block.start, length, block.hold])
     const shot = shots[i]!
     if (shot.source) return hash([base, revisions[shot.id], block.start - shot.start, length, block.hold])
     const neighbors = shots.slice(Math.max(i - 1, 0), i + 2).map((s) => revisions[s.id])

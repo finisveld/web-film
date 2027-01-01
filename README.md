@@ -22,18 +22,19 @@ The example contains 270 frames at 30 fps. Three 60-frame blocks show a single p
 
 ## Start an independent project
 
-Use an immutable local package and commit the consumer lockfile. Keep the archive and its license with the project. Work from a reviewed framework checkout.
+Use a reviewed exact version and commit the lockfile. The candidate channel uses `next`. Stable releases use `latest`.
 
 ```sh
-npm pack
-node dist/cli.js init ../first-light --package finisveld-web-film-0.2.0.tgz
-cd ../first-light
+npx @finisveld/web-film@0.3.0-rc.0 init first-light
+cd first-light
 npm install
 npm run --silent film -- status --json
 npm run --silent film -- verify title --quality preview --json
 ```
 
-The starter copies the archive under its SHA-256 digest. It creates a scene, a configuration, npm scripts and agent instructions. It refuses to overwrite an existing folder. In an existing project, pin the archive in development dependencies and add `seek2mp4@0.2.12` only for browser capture. Native projects declare their own surface library. To test a checkout under development, run its built CLI with the project's `-c` path. A project importing the SDK continues to use its installed version until its archive is updated.
+The starter pins the CLI's own version. It creates a scene, configuration, scripts and agent instructions in a new directory. To use a local build, run `npm pack` and pass its path to `node dist/cli.js init ../first-light --package <archive.tgz>`. The local mode copies the archive under its SHA-256 digest.
+
+For an existing project use `npm install -D -E @finisveld/web-film@0.3.0-rc.0` and add `seek2mp4@0.2.12` only for browser capture. Native projects declare their own surface library. Install the same version of the CLI and SDK in the project. See the [release workflow](https://github.com/finisveld/web-film/blob/main/RELEASING.md) for publishing and recovery.
 
 ## Author scenes
 
@@ -80,6 +81,18 @@ export function draw({ canvas, width, height, data, time }) {
 - Render each pose completely, including on a backward jump or repeated request. Resolve fonts and assets before drawing. Declare stationary intervals only when every pixel is invariant. Keep independent scene data serializable and free of global playback position.
 - The compiler bundles each entry separately with esbuild and tracks transitive imports before bundling. Put shared files in project `inputs`, scene-specific files in scene `inputs`, and both endpoints in a transition's `dependsOn`. Declare dynamic loads, measured geometry, fonts, external assets and seeds explicitly. Use a broader shared input when the affected region is uncertain.
 - A native project sets `backend: 'canvas'` and supplies an `entry` module exporting `createSurface({width, height, fps})`. It returns a surface with `data()` exposing packed RGBA bytes and an optional `dispose()`. Native packages stay external to the scene bundle. Pin them and keep the lockfile in the project. FFmpeg reads the surface with backpressure, writes closed GOPs without B frames and signals limited-range BT.709.
+
+## Native rendering
+
+Canvas can capture an entire cold selection in one FFmpeg process. Independent IDRs follow the actual cuts, including short tails. The renderer validates the MP4 sample table and block boundaries before indexing cache objects. A single batch covering the exact ordered picture becomes the candidate directly. Partial hits and repeated blocks use stream copy. Use `--batch-size` to trade startup overhead for smaller checkpoints. Defaults are 64 native blocks or 32 browser blocks.
+
+The native default is one worker. Try `--workers 2` on CPU-bound shots and verify a cold comparison against one worker. The allowed range is 1–8. Each worker owns a separate surface, player and module state. Writes are ordered with bounded backpressure. Each in-flight 4K RGBA buffer takes about 32 MiB in addition to the worker's canvas and assets. Worker scheduling leaves native picture keys unchanged. Scene code must produce identical pixels independently of seek order and worker identity. Use plain JSON values for scene data.
+
+Use `createLayerCache(maxBytes, dispose?)` from `@finisveld/web-film/runtime` inside a scene mount. Call `layers.get(key, width * height * 4, drawLayer)` to lazily build a reusable background. Include dimensions, text, styles and every varying visual input in the key. The cache evicts least recently used layers. Call `layers.clear()` in the scene's dispose method. A layer must fit within the budget.
+
+For standard npm v3 locks, native rendering tracks emitted package imports, their installed dependency trees, native binaries and relevant lock records. A development-only lock edit preserves reusable blocks when you recompile. An edit during a job still invalidates that job. Nonstandard layouts and multiple package managers retain full-lock invalidation. Declare any linked sources, runtime-loaded resources and local packages in `inputs`. Use immutable installs.
+
+Machine-readable renders report `strategy` and `runs`. Master reports separate `finishTimings`. Worker paint times overlap and sum across workers. Compare end-to-end elapsed time separately from cold capture, cached reassembly and a verified receipt hit. Receipt hits return no runs and zero encoded frames.
 
 ## Use an existing reader
 
@@ -194,7 +207,7 @@ web-film cache recover <manifest-digest>
 ```
 
 - Incremental caching is automatic for declared inputs. `--no-cache` disables persistence. `--dense` also disables hold and duplicate reuse. The project directory partitions undeclared namespaces. Use a shared namespace only for proven relocatable inputs. Keep absolute-path dependencies conservative.
-- SQLite maps input actions to immutable, checksummed H.264 objects. The picture identity includes visual sources, clock and sample phase, backend, raster profile, system font inventory, worker settings, FFmpeg, host and available driver identity. An edit to the placement of an isolated source can reuse identical local samples. A transition must declare both visible endpoints.
+- SQLite maps input actions to immutable, checksummed H.264 objects. The picture identity includes visual sources, clock and sample phase, backend, raster profile, system font inventory, browser worker settings, FFmpeg, host and available driver identity. An edit to the placement of an isolated source can reuse identical local samples. A transition must declare both visible endpoints.
 - Segments start with an independent IDR. Check the AVC parameter sets, presentation order, sample count, geometry and timestamps before copying payloads and rebuilding sample tables. A bad block is a miss. Incompatible bitstreams use a continuous dense fallback. `verify` fails on a decoded mismatch and keeps the reference candidate. Suspect actions are quarantined. Diagnose the original change, fix it and verify with a new input revision or profile.
 - Every batch is checked against the frozen inputs before indexing. The default checkpoint size is 32 blocks. Change `--batch-size` without changing the two-second block grid. Jobs share completed objects and claim pending work. Death of an owning process releases its claims on the next sweep. Resume with the same command. Reuse a mounted browser page across batches of the same stride. Use `--reload-page` when investigating state leaks.
 - Manifests contain the ordered block references, edition and worker evidence, frame ranges, source timing and verification level. A manifest can recover intact objects after index loss. Keep the final verified file outside the cache. Pinning protects existing objects during least-recently-used cleanup. Verification and pruning are read-only by default. Use `--apply` to remove damaged or unneeded objects. Cache limits count object bytes. Allow additional space for staging, receipts and delivered files.

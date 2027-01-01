@@ -48,6 +48,26 @@ function setup(t) {
   writeFileSync(file, JSON.stringify(film))
   return { dir, film, file, opts: { dir, encoder, cache: join(dir, 'cache'), batchSize: 1 }, project }
 }
+test('irregular cuts adopt the validated stream and fresh chunks match independent batches', async (t) => {
+  const { dir, film, opts } = setup(t)
+  const options = { ...opts, batchSize: 64 }
+  const first = await render(film, { output: join(dir, 'continuous.mp4') }, options)
+  assert.equal(first.strategy, 'continuous')
+  assert.equal(first.runs.length, 1)
+  assert.equal(first.timings.assemblyMs, 0)
+  const byBlock = await render(film, { output: join(dir, 'individual.mp4'), incremental: false }, opts)
+  assert.ok(byBlock.runs.length > 1)
+  assert.ok(compare(first.output, byBlock.output, film.frameCount, 0).exact)
+  film.shots[0].source.data = 39
+  const edit = await render(film, { output: join(dir, 'edited.mp4'), check: true }, options)
+  assert.equal(edit.strategy, 'incremental')
+  assert.equal(edit.cachedFrames, 90)
+  assert.ok(edit.comparison.exact)
+  const reused = await render(film, { output: join(dir, 'reused.mp4') }, options)
+  assert.equal(reused.strategy, 'reuse')
+  assert.equal(reused.encodedFrames, 0)
+  assert.ok(compare(edit.output, reused.output, film.frameCount, 0).exact)
+})
 test('native provider resumes a canceled export and validates a clean second process', async (t) => {
   const { dir, film, file, opts } = setup(t)
   const out = join(dir, 'result.mp4')
@@ -236,16 +256,29 @@ test('changing only a local mix reuses picture, and a bad finish preserves the l
     chapters: 1,
   }
   const first = await master(film, { output }, opts)
+  assert.ok(first.runs.length && first.runs[0].paintMs >= 0 && first.runs[0].pipeMs >= 0)
+  assert.ok(first.finishTimings.pictureMs > 0 && first.finishTimings.muxMs > 0)
   assert.equal(first.encodedFrames, film.frameCount)
   assert.deepEqual(first.checks, { frames: 141, chapters: 1, audio: 1, subtitles: 1 })
   const same = await master(film, { output }, opts)
   assert.ok(same.masterHit)
+  assert.deepEqual(same.runs, [])
+  assert.ok(Object.values(same.finishTimings).every((ms) => ms === 0))
   sound(44100)
   const mix = await master(film, { output }, opts)
   assert.equal(mix.encodedFrames, 0)
   assert.equal(mix.cachedFrames, 141)
   assert.equal(mix.masterHit, false)
   const last = readFileSync(output)
+  writeFileSync(
+    join(dir, 'invalid.mjs'),
+    "import {writeFileSync} from 'node:fs';writeFileSync(process.argv[2],'invalid')"
+  )
+  film.finish.verify = ['invalid.mjs', '{master}']
+  film.finish.inputs = []
+  await assert.rejects(master(film, { output }, opts), /Verification modified/)
+  assert.ok(last.equals(readFileSync(output)))
+  delete film.finish.verify
   sound(48000, 0.35)
   film.shots[0].source.data = 33
   await assert.rejects(master(film, { output }, opts), /duration/)

@@ -44,6 +44,31 @@ test('every project shot uses the master partition and partial ranges preserve i
     plan(f).blocks.filter((b) => b.start > 7 && b.end < 589)
   )
 })
+test('a failed mount is disposed and a second seek starts from a clean scene', async () => {
+  let attempts = 0,
+    disposed = 0
+  const player = createPlayer(
+    defineTimeline([clip(a)]),
+    { canvas: null, width: 160, height: 90 },
+    async () => ({
+      mount: () => ({
+        ready() {
+          if (++attempts === 1) throw Error('retry')
+        },
+        sample() {},
+        dispose() {
+          disposed++
+        },
+      }),
+    })
+  )
+  await assert.rejects(player.seekFrame(0), /retry/)
+  assert.equal(disposed, 1)
+  await player.seekFrame(0)
+  await player.close()
+  assert.equal(attempts, 2)
+  assert.equal(disposed, 2)
+})
 test('ready is awaited once per mount, including a repeated sample and reverse seek', async () => {
   const t = defineTimeline([clip(a), clip(b)])
   const calls = []

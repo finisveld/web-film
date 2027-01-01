@@ -13,6 +13,7 @@ export const contract = {
   paths:
     'Config inputs are relative to the config directory. Output paths are relative to the current directory.',
   commands: {
+    init: 'Create a project pinned to the installed version, or use --package for a local archive',
     status: 'Compact plan with changed shots, causes, work estimate and cache totals',
     warm: 'Prepare complete master blocks for one shot or a bounded --changed queue, without writing a movie or changing proof history',
     plan: 'Add --changes to include block decisions, input changes and estimates',

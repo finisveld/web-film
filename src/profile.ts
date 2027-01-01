@@ -58,13 +58,16 @@ export function resolveProfile(film: Film, options: Options = {}) {
   const dir = resolve(options.dir ?? '.')
   const cache = storage(options.cache ? resolve(dir, options.cache) : undefined)
   const seconds = integer(options.segmentSeconds ?? 2, 'segment seconds', 1, 60)
-  const batchSize = integer(options.batchSize ?? 32, 'batch size', 1, 256)
+  const batchSize = integer(options.batchSize ?? (film.backend === 'canvas' ? 64 : 32), 'batch size', 1, 256)
   const quality = options.quality ?? 'master'
   const settings = {
     width: film.width,
     height: film.height,
     fps: film.fps,
-    workers: film.backend === 'canvas' ? 1 : integer(options.workers ?? 2, 'workers', 1, 32),
+    workers:
+      film.backend === 'canvas'
+        ? integer(options.workers ?? 1, 'workers', 1, 8)
+        : integer(options.workers ?? 2, 'workers', 1, 32),
     encoder: encoderFor(film, options.encoder),
     preset: options.preset ?? (quality === 'preview' ? 'balanced' : 'quality'),
     qp: integer(options.qp ?? film.encoding?.qp ?? 11, 'QP', 0, 51),
@@ -81,7 +84,13 @@ export function resolveProfile(film: Film, options: Options = {}) {
     throw Error(
       'This edition has preview-only sources. Supply production assets or choose --quality preview.'
     )
-  const profile = { settings, seconds, quality, profile: options.profile }
+  // Native scheduling changes throughput only. All workers use the same isolated scene clock.
+  const profile = {
+    settings: film.backend === 'canvas' ? { ...settings, workers: 1 } : settings,
+    seconds,
+    quality,
+    profile: options.profile,
+  }
   return { dir, cache, seconds, batchSize, settings, profile }
 }
 export type Settings = ReturnType<typeof resolveProfile>['settings']

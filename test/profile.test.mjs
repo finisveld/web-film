@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { resolveProfile } from '../dist/index.js'
+
+const browser = {
+  backend: 'browser',
+  entry: 'synthetic.js',
+  width: 16,
+  height: 16,
+  fps: 24,
+  frameCount: 24,
+}
+const canvas = {
+  ...browser,
+  backend: 'canvas',
+  shots: [
+    {
+      id: 'shot',
+      start: 0,
+      end: browser.frameCount,
+      source: { id: 'scene', entry: 'scene.js', duration: 1, offset: 0, rate: 1 },
+    },
+  ],
+}
+
+function settings(film, options = {}) {
+  return resolveProfile(film, { ...options, encoder: 'x264' }).settings
+}
+
+for (const [film, defaultWorkers, maxWorkers] of [
+  [canvas, 1, 8],
+  [browser, 2, 32],
+]) {
+  test(`${film.backend} defaults to ${defaultWorkers} and honors 1 through ${maxWorkers} workers`, () => {
+    assert.equal(settings(film).workers, defaultWorkers)
+    for (let workers = 1; workers <= maxWorkers; workers++)
+      assert.equal(settings(film, { workers }).workers, workers)
+  })
+
+  test(`${film.backend} rejects fractional and out-of-range worker counts`, () => {
+    for (const workers of [0, 1.5, maxWorkers + 1])
+      assert.throws(() => settings(film, { workers }), /Invalid workers/)
+  })
+}
+
+test('QP respects film defaults and overrides within 0 through 51', () => {
+  const film = { ...canvas, encoding: { qp: 18 } }
+  assert.equal(settings(canvas).qp, 11)
+  assert.equal(settings(film).qp, 18)
+  for (const qp of [0, 51]) assert.equal(settings(film, { qp }).qp, qp)
+  for (const qp of [-1, 1.5, 52]) assert.throws(() => settings(film, { qp }), /Invalid QP/)
+})
+
+test('preview-only films require explicit preview quality', () => {
+  const film = { ...canvas, previewOnly: true }
+  assert.throws(() => settings(film), /preview-only/)
+  assert.throws(() => settings(film, { quality: 'master' }), /preview-only/)
+  assert.equal(settings(film, { quality: 'preview' }).preset, 'balanced')
+})

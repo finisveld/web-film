@@ -1,6 +1,6 @@
 {
   "name": "@finisveld/web-film",
-  "version": "0.2.0",
+  "version": "0.3.0-rc.0",
   "description": "Local-first scene timelines, incremental H.264 rendering and verified film masters for web and Canvas.",
   "type": "module",
   "license": "MIT",
@@ -50,16 +50,23 @@
     "test:render": "npm run build && node --test --test-concurrency=1 test/*.integration.mjs",
     "prepack": "npm run build",
     "format": "prettier --write src test scripts examples/clock/web-film.config.mjs",
-    "format:check": "prettier --check src test scripts examples/clock/web-film.config.mjs"
+    "format:check": "prettier --check src test scripts examples/clock/web-film.config.mjs",
+    "changeset": "changeset",
+    "version-packages": "changeset version && npm install --package-lock-only --ignore-scripts --no-audit --no-fund",
+    "check:release": "node scripts/check-release.mjs",
+    "test:package": "node scripts/test-package.mjs",
+    "test:native": "node --test --test-concurrency=1 test/canvas.integration.mjs test/workers.integration.mjs test/audio-only.integration.mjs",
+    "release:pr": "node scripts/release-pr.mjs"
   },
   "dependencies": {
     "esbuild": "0.28.2"
   },
   "devDependencies": {
+    "@changesets/cli": "3.2.0",
     "@types/node": "24.19.5",
     "prettier": "3.6.2",
-    "typescript": "6.0.3",
-    "seek2mp4": "0.2.12"
+    "seek2mp4": "0.2.12",
+    "typescript": "6.0.3"
   },
   "repository": {
     "type": "git",
@@ -73,5 +80,9 @@
     "seek2mp4": {
       "optional": true
     }
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   }
 }

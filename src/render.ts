@@ -114,6 +114,7 @@ export function openSession(input: Film, options: Options = {}) {
       validationMs: 0,
       waitingMs: 0,
     }
+    let strategy: 'reuse' | 'incremental' | 'continuous' | 'dense' = 'reuse'
     let cachedFrames = 0,
       duplicateFrames = 0,
       completed = 0,
@@ -190,7 +191,13 @@ export function openSession(input: Film, options: Options = {}) {
               batchSize
             ),
           ]
-        : batches(pending, batchSize)
+        : film.backend === 'canvas'
+          ? Array.from({ length: Math.ceil(pending.length / batchSize) }, (_, i) =>
+              pending.slice(i * batchSize, (i + 1) * batchSize)
+            )
+          : batches(pending, batchSize)
+      // Only the exact, ordered, unabridged timeline can become the checked picture directly.
+      let adopted = false
       let backoff = 50
       while (queue.length) {
         signal?.throwIfAborted()
@@ -242,8 +249,18 @@ export function openSession(input: Film, options: Options = {}) {
           })
           cache?.sample(before.identity.profile, result.frames, result.ms)
         })
+        const complete =
+          !warming &&
+          film.backend === 'canvas' &&
+          pack.length === blocks.length &&
+          pack.every((b, i) => b === blocks[i])
+        if (complete) {
+          renameSync(file, path)
+          adopted = true
+        }
+        if (path === candidate) strategy = job.dense ? 'dense' : complete ? 'continuous' : 'incremental'
         if (cache) {
-          rmSync(file, { force: true })
+          if (!adopted) rmSync(file, { force: true })
           completed += result.frames
           job.onCheckpoint?.({
             frames: completed + cachedFrames + duplicateFrames,
@@ -253,7 +270,7 @@ export function openSession(input: Film, options: Options = {}) {
           signal?.throwIfAborted()
         }
       }
-      if (warming) return
+      if (warming) return // No picture is assembled for a cache-only job.
       const byStart = new Map(blocks.map((b) => [b.start, b]))
       const ordered = blocks.map((b) => {
         const source = sources.get(b.source)!
@@ -268,6 +285,7 @@ export function openSession(input: Film, options: Options = {}) {
           })
         return piece
       })
+      if (adopted) return
       const time = performance.now()
       await assemble(path, film, ordered)
       elapsed.assemblyMs += performance.now() - time
@@ -377,6 +395,7 @@ export function openSession(input: Film, options: Options = {}) {
         height: film.height,
         fps: film.fps,
         outputFrames: p.outputFrames,
+        strategy: fallback ? 'dense' : strategy,
         encodedFrames: runs.reduce((sum, r) => sum + r.frames, 0),
         cachedFrames,
         repeatedFrames: p.repeatedFrames,

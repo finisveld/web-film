@@ -27,6 +27,8 @@ export interface Film {
   editions?: string[]
   /** The build graph is checked again before any object is indexed. */
   compiled?: Record<string, string>
+  /** Files that must stay frozen during this build without affecting cross-build reuse. */
+  guards?: string[]
   player?: string
   reader?: import('./story.js').MeasuredReader
   /** Explicit splice. Normal jobs sample the named suffix from the reference reader. */

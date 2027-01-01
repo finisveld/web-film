@@ -26,7 +26,7 @@ import {
 
 const help = `web-film <command> [options]
 
-  init <folder> --package <path>  Start a scene project from a pinned .tgz
+  init <folder> [--package path]  Pin the running version or a local .tgz
   schema                       Print the automation contract and batch JSON Schema
   status [shot]                Summarize changes without per-block output
   warm <shot> | --changed      Fill the cache without assembling a movie or advancing proof history
@@ -54,7 +54,7 @@ const help = `web-film <command> [options]
   --frame <n>                  Exact frame for frame (alternative to --at seconds)
   --handles <n>                Extra frames on either side
   --quality preview|master     Config profile (default master)
-  --workers <n>                Parallel workers (default 2)
+  --workers <n>                Browser 1–32 (default 2), Canvas 1–8 (default 1)
   --segment-seconds <n>        Positive whole seconds per block (default 2)
   --encoder auto|x264|nvenc    Encoder (default auto)
   --preset fast|balanced|quality
@@ -64,7 +64,7 @@ const help = `web-film <command> [options]
   --incremental | --no-cache   Declared films cache by default
   --cache <directory>          Machine-local storage override
   --reload-page                Reload the complete capture page between batches
-  --batch-size <n>             Checkpoint every n blocks or fewer (default 32)
+  --batch-size <n>             Checkpoint every n blocks or fewer (browser 32, Canvas 64)
   --changes                    Include cache status and affected inputs in a plan
   --limit <n>                  Maximum shots for status (12), proof or warm (3)
   --dense                      Disable hold reuse and the cache
@@ -140,7 +140,7 @@ async function main() {
   }
   if (command === 'init' && !v.help) {
     if (idArg) throw Error('Expected one target folder')
-    console.log(JSON.stringify(init(shot ?? '', v.package ?? ''), null, v.json ? 0 : 2))
+    console.log(JSON.stringify(init(shot ?? '', v.package), null, v.json ? 0 : 2))
     return
   }
   if (command === 'schema' && !v.help) {

@@ -1,0 +1,124 @@
+name: Publish
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Exact version to publish. Leave empty to rehearse."
+        required: false
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+jobs:
+  build:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.head_ref, 'release/web-film-')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.should_publish }}
+      checksum: ${{ steps.hash.outputs.digest }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: npm run check:release
+      - run: npm run format:check
+      - run: npm test
+      - run: npm run test:native
+      - name: Pack once and install the exact archive
+        run: |
+          npm pack --ignore-scripts
+          node scripts/check-artifact.mjs finisveld-web-film-*.tgz
+          npm run test:package -- finisveld-web-film-*.tgz
+      - id: plan
+        run: node scripts/release-plan.mjs --tarball finisveld-web-film-*.tgz
+      - id: hash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          CONFIRM: ${{ inputs.version }}
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$BRANCH" == "release/web-film-$VERSION-"* ]]
+          elif [[ -n "$CONFIRM" ]]; then
+            [[ "$CONFIRM" == "$VERSION" ]]
+          fi
+          echo "digest=$(sha256sum finisveld-web-film-*.tgz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: npm-package
+          path: finisveld-web-film-*.tgz
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.event_name == 'pull_request' || inputs.version != ''
+    runs-on: ubuntu-latest
+    environment: npm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: npm-package
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+      - name: Publish the tested bytes with npm trusted publishing
+        env:
+          SHA: ${{ needs.build.outputs.checksum }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PUBLISH: ${{ needs.build.outputs.publish }}
+        run: |
+          archive="finisveld-web-film-$VERSION.tgz"
+          echo "$SHA  $archive" | sha256sum -c -
+          if [[ "$PUBLISH" == true ]]; then
+            npm publish "$archive" --access public --tag "$TAG" --ignore-scripts
+          fi
+          expected="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+          for attempt in {1..8}; do
+            actual=$(npm view "@finisveld/web-film@$VERSION" dist.integrity --prefer-online || true)
+            if [[ "$actual" == "$expected" ]]; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+  release:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Record the verified version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then exit 0; fi
+          flags=()
+          if [[ "$TAG" == next ]]; then flags+=(--prerelease); fi
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --generate-notes "${flags[@]}"

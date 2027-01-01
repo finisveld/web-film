@@ -1,4 +1,4 @@
-import { existsSync, copyFileSync, mkdirSync, writeFileSync, statSync } from 'node:fs'
+import { existsSync, copyFileSync, mkdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { fileDigest } from './cache.js'
 
@@ -36,20 +36,40 @@ export default function film({ quality = 'master' } = {}) {
 }
 `
 
-/** Copy a reviewed archive. Never publish or install dependencies as a side effect. */
-export function init(directory: string, archive: string) {
-  if (!directory || !archive) throw Error('Use init <new-folder> --package <reviewed-web-film.tgz>')
-  const target = resolve(directory)
-  if (existsSync(target)) throw Error('Choose a new project directory')
+function packageVersion(): string {
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const exact = /^\d+\.\d+\.\d+(?:-[\da-z.-]+)?(?:\+[\da-z.-]+)?$/i
+  if (typeof version !== 'string' || !exact.test(version))
+    throw Error('Expected an exact version in the web-film package.json')
+  return version
+}
+
+function reviewedArchive(archive: string) {
   if (!archive.endsWith('.tgz') || !statSync(archive).isFile())
     throw Error('Expected a local package archive')
-  const checksum = fileDigest(archive),
-    file = 'web-film-' + checksum.slice(0, 16) + '.tgz'
+  const sha256 = fileDigest(archive)
+  return { sha256, package: 'web-film-' + sha256.slice(0, 16) + '.tgz' }
+}
+
+type InitResult = { directory: string; package: string; sha256?: string; next: string[] }
+
+/** Pin the running version or copy a reviewed archive. Never publish or install dependencies. */
+export function init(directory: string, archive: string): InitResult & { sha256: string }
+export function init(directory: string, archive?: string): InitResult
+export function init(directory: string, archive?: string): InitResult {
+  if (!directory) throw Error('Use init <new-folder> [--package <reviewed-web-film.tgz>]')
+  const target = resolve(directory)
+  if (existsSync(target)) throw Error('Choose a new project directory')
+  const reviewed = archive === undefined ? undefined : reviewedArchive(archive)
+  const dependency = reviewed ? 'file:./vendor/' + reviewed.package : packageVersion()
   mkdirSync(target)
-  mkdirSync(join(target, 'vendor'))
+  if (reviewed && archive !== undefined) {
+    mkdirSync(join(target, 'vendor'))
+    const copy = join(target, 'vendor', reviewed.package)
+    copyFileSync(archive, copy)
+    if (fileDigest(copy) !== reviewed.sha256) throw Error('Package changed while copying')
+  }
   mkdirSync(join(target, 'scenes'))
-  copyFileSync(archive, join(target, 'vendor', file))
-  if (fileDigest(join(target, 'vendor', file)) !== checksum) throw Error('Package changed while copying')
   const save = (name: string, body: string) =>
     writeFileSync(join(target, name), body.trim() + '\n', { flag: 'wx' })
   save(
@@ -61,7 +81,7 @@ export function init(directory: string, archive: string) {
         type: 'module',
         engines: { node: '>=22.14.0' },
         scripts: { film: 'web-film', test: 'web-film plan --changes --json' },
-        devDependencies: { '@finisveld/web-film': 'file:./vendor/' + file, seek2mp4: '0.2.12' },
+        devDependencies: { '@finisveld/web-film': dependency, seek2mp4: '0.2.12' },
       },
       null,
       2
@@ -85,8 +105,7 @@ export function init(directory: string, archive: string) {
   )
   return {
     directory: target,
-    sha256: checksum,
-    package: file,
+    ...(reviewed ?? { package: dependency }),
     next: ['npm install', 'npm run --silent film -- status --json'],
   }
 }

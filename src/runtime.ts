@@ -1,4 +1,5 @@
 // The runtime is also bundled into reader and studio pages. Keep it free of Node imports.
+export { createLayerCache } from './layers.js'
 export type RationalTime = { ticks: number; rate: number }
 export type Time = number | RationalTime
 export type Range = { start: number; end: number }
@@ -111,7 +112,14 @@ export function clip(scene: Scene, options: Omit<Placement, 'scene'> = {}): Plac
 }
 
 function dependenciesOf(scene: Scene): unknown[] | undefined {
-  return scene.dependsOn?.map((s) => [s.id, s.entry, s.data, s.duration, dependenciesOf(s)])
+  return scene.dependsOn?.map((s) => [
+    s.id,
+    s.entry,
+    s.data !== undefined,
+    structuredClone(s.data ?? null),
+    time(s.duration),
+    dependenciesOf(s) ?? null,
+  ])
 }
 function dependencies(scene: Scene, seen = new Set<Scene>()): string[] {
   if (seen.has(scene)) throw Error('Circular scene dependency')
@@ -160,7 +168,7 @@ export function defineTimeline(placements: Placement[], fps = 30): Timeline {
         offset,
         rate,
         duration,
-        data: item.data ?? scene.data,
+        data: item.data === undefined ? scene.data : item.data,
         dependencies: dependenciesOf(scene),
       },
     })
@@ -246,6 +254,10 @@ export function createPlayer<T>(
           active = shot
         }
         await instance!.sample(sampleAt(shot, frame, timeline.fps))
+      } catch (error) {
+        // A rejected ready or sample must never leave a half-mounted scene for the next seek.
+        await clear()
+        throw error
       } finally {
         busy = false
       }

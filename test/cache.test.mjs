@@ -14,6 +14,48 @@ function workspace(t) {
   return dir
 }
 
+test('unnamed holds isolate bad boundaries without invalidating distant intervals', (t) => {
+  const dir = workspace(t)
+  writeFileSync(join(dir, 'page'), 'film')
+  const film = {
+    entry: 'page',
+    inputs: [],
+    width: 64,
+    height: 64,
+    fps: 5,
+    frameCount: 50,
+    holds: [
+      { start: 0, end: 20 },
+      { start: 30, end: 50 },
+    ],
+  }
+  const before = snapshot(film, dir, 'a')
+  const proof = plan(film, { from: 10, to: 20 }).blocks[0]
+  assert.notEqual(before.key(proof), before.key(plan(film, {}, 2, true).blocks[0]))
+  const far = plan(film).blocks.at(-1)
+  film.holds[0].end = 10
+  const after = snapshot(film, dir, 'a')
+  assert.notEqual(before.full, after.full)
+  assert.equal(before.key(far), after.key(far))
+})
+
+test('lossy scene data cannot alias valid values in the block cache', (t) => {
+  const dir = workspace(t)
+  writeFileSync(join(dir, 'draw.mjs'), 'export const draw = () => {}')
+  const project = { width: 64, height: 64, clips: [clip({ id: 'a', entry: 'draw.mjs', duration: 1 })] }
+  const film = compileProject(project, dir)
+  const shot = film.shots[0],
+    block = plan(film).blocks[0]
+  const key = () => snapshot(film, dir, {}).key(block)
+  const absent = key()
+  shot.source.data = null
+  assert.notEqual(absent, key())
+  for (const value of [-0, [NaN], { x: undefined }, new Map(), new Array(2)]) {
+    shot.source.data = value
+    assert.throws(key, /JSON scene data/)
+  }
+})
+
 test('a dynamic module cannot bypass the scene graph', (t) => {
   const dir = workspace(t)
   writeFileSync(join(dir, 'dynamic.js'), 'export function draw({data}){return import(data.module)}')
