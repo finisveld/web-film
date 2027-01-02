@@ -1,6 +1,6 @@
 {
   "name": "@finisveld/web-film",
-  "version": "0.3.0-rc.1",
+  "version": "0.3.0-rc.2",
   "description": "Local-first scene timelines, incremental H.264 rendering and verified film masters for web and Canvas.",
   "type": "module",
   "license": "MIT",
