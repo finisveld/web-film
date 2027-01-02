@@ -27,7 +27,7 @@ export const contract = {
       'list, inspect, solo, mute, mix, proof, ab, diff. Select a cue, group or bus. Overrides --mute, --solo and --take cue=name apply only to this audition. Handles use picture frames.',
     master: 'Finish and validate a complete local candidate from the project recipe',
     cache: 'stats, explain, pin, unpin, verify, prune, configure, recover',
-    dev: 'Start a private loopback preview for this variant',
+    dev: 'Open local Studio from the named studio factory. Use --capture for the default export, or [shot] --from <frame> to select the start.',
   },
   batch: {
     $schema: 'https://json-schema.org/draft/2020-12/schema',

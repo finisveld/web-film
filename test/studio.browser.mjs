@@ -1,0 +1,100 @@
+// Run with npm run test:studio. Chrome or BROWSER_PATH is required.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, cpSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { chromium } from 'playwright-core'
+import { serveStudio } from '../dist/index.js'
+import { studio } from '../examples/studio/web-film.config.mjs'
+
+test('React Studio runs the live component, seeks, edits keys, recovers the cursor and saves locally', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'studio-component-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  for (const f of ['live.mjs', 'scenes.mjs', 'cube.mjs', 'overrides.json'])
+    cpSync('examples/studio/' + f, join(dir, f))
+  cpSync('dist/studio-runtime.js', join(dir, 'studio-runtime.js'))
+  cpSync('dist/studio-component.js', join(dir, 'studio-component.js'))
+  const entry = join(dir, 'live.mjs')
+  writeFileSync(entry, readFileSync(entry, 'utf8').replace('../../dist/', './'))
+  const server = await serveStudio(studio({ dir }), { dir })
+  t.after(() => server.close())
+  const browser = await chromium.launch(
+    process.env.BROWSER_PATH ? { executablePath: process.env.BROWSER_PATH } : { channel: 'chrome' }
+  )
+  t.after(() => browser.close())
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  const errors = [],
+    requests = []
+  page.on('pageerror', (e) => errors.push(String(e)))
+  page.on('console', (m) => {
+    if (m.type() === 'error') errors.push(m.text())
+  })
+  page.on('request', (r) => {
+    if (r.url().includes('/frame/')) requests.push(r.url())
+  })
+  page.setDefaultTimeout(10000)
+  await page.goto(server.url)
+  await page.waitForFunction(() => window.webFilm)
+  const samples = () => page.evaluate(() => webFilm.time)
+  const key = (k) => page.keyboard.press(k)
+  const field = (s) => page.getByLabel(s, { exact: true })
+  const click = (id) => page.locator('#' + id).click()
+  const hold = () => page.evaluate(() => webFilm.inspect('open').hold)
+  await click('play')
+  await page.waitForFunction(() => webFilm.time > 80)
+  await key('k')
+  assert.ok(!(await page.evaluate(() => webFilm.playing)))
+  await key('Shift+ArrowDown')
+  assert.equal(await samples(), 4600)
+  await key('ArrowRight')
+  assert.ok(Math.abs((await samples()) - 4633.333) < 0.001)
+  await page.locator('.branch button.flex').first().dblclick()
+  assert.equal(await samples(), 0)
+  assert.ok(await page.locator('#tracks').evaluate((e) => e.scrollWidth > e.clientWidth * 1.8))
+  await click('fit')
+  const bounds = await page.locator('#ruler').boundingBox()
+  await page.mouse.move(bounds.x + 100, bounds.y + 10)
+  await page.mouse.down()
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 10, { steps: 6 })
+  await page.mouse.up()
+  assert.ok(Math.abs((await samples()) - 4600) < 25)
+  await page.evaluate(() => webFilm.seek(1234))
+  await key('m')
+  await page.locator('#markers button').first().waitFor()
+  const toggle = field('Toggle keyframe for tilt')
+  await toggle.click()
+  await page.waitForFunction(() => webFilm.inspect('open').parameters.tilt.keys.length === 1)
+  await field('tilt').fill('20')
+  await key('Enter')
+  await page.waitForFunction(() => webFilm.inspect('open').parameters.tilt.keys[0].value === 20)
+  await field('Hold (s)').fill('5.4')
+  await key('Escape')
+  assert.equal(await hold(), 4000)
+  await field('Hold (s)').fill('4.2')
+  await key('Enter')
+  await page.waitForFunction(() => webFilm.inspect('close').ms === 4800)
+  await click('undo')
+  await page.waitForFunction(() => webFilm.inspect('open').hold === 4000)
+  await click('redo')
+  await page.waitForFunction(() => webFilm.inspect('open').hold === 4200)
+  const navigation = page.waitForEvent('framenavigated', { predicate: (f) => f === page.mainFrame() })
+  await click('save')
+  await navigation
+  await page.waitForFunction(() => window.webFilm?.time === 1234)
+  assert.equal(await hold(), 4200)
+  assert.equal(JSON.parse(readFileSync(join(dir, 'overrides.json'))).open.parameters.tilt.keys[0].value, 20)
+  await page.evaluate(() => {
+    webFilm.range(1000, 1250, true)
+    webFilm.play()
+  })
+  await page.waitForTimeout(620)
+  await key('k')
+  const cursor = await samples()
+  assert.ok(cursor >= 1000 && cursor <= 1250)
+  await page.setViewportSize({ width: 390, height: 812 })
+  await page.waitForFunction(() => document.querySelector('#stage').clientWidth < 390)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+  assert.deepEqual(requests, [])
+  assert.deepEqual(errors, [])
+})

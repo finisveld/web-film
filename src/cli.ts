@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process'
+import { execFileSync, fork } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -18,12 +20,14 @@ import {
   proof,
   warm,
   serveStudio,
+  integer,
   openSession,
   plan,
   type Film,
   type Job,
   type Options,
   type Selection,
+  type StudioConfig,
 } from './index.js'
 
 const help = `web-film <command> [options]
@@ -47,7 +51,8 @@ const help = `web-film <command> [options]
   cache recover <manifest>     Rebuild verified action references after index loss
   proof <shot> | --changed     Save a review clip, contact sheet and earlier difference
   master                       Finish picture with the configured project tracks and checks
-  dev [shot] --port <n>        Local preview, frame stepping and playback
+  dev [shot] --port <n>        Live Studio with chapter and scene navigation
+  --capture                    Use the export configuration in dev
   setup                        Check the Electron runtime, GPU and encoder
   plan                         List shots and whole blocks eligible for reuse
   frame [shot] --at <seconds>  Decode one pose to PNG
@@ -123,6 +128,7 @@ function parse() {
       'batch-size': str,
       'reload-page': flag,
       port: str,
+      capture: flag,
       apply: flag,
       'dry-run': flag,
       dense: flag,
@@ -135,6 +141,59 @@ function number(value?: string) {
   if (value === undefined) return
   if (!value.trim() || !Number.isFinite(Number(value))) throw Error('Expected a number')
   return Number(value)
+}
+
+// Each review reloads the saved project in a fresh process. The browser may
+// select a time range only. Config, variant and destination belong to the CLI.
+function renderReview(config: string, variant?: string) {
+  return async (from: number, to: number, signal: AbortSignal) => {
+    signal.throwIfAborted()
+    const dir = dirname(config)
+    const output = join(dir, '.web-film', 'reviews', from + '-' + to + '-' + randomUUID() + '.mp4')
+    const child = fork(
+      new URL('./cli.js', import.meta.url),
+      [
+        'render',
+        '--config',
+        config,
+        '--quality',
+        'preview',
+        ...(variant ? ['--variant', variant] : []),
+        '--from',
+        String(from),
+        '--to',
+        String(to),
+        '--output',
+        output,
+      ],
+      {
+        cwd: dir,
+        env: { ...process.env, NODE_ENV: 'production', WEB_FILM_REVIEW: '1' },
+        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+        execArgv: [],
+        windowsHide: true,
+      }
+    )
+    let message = ''
+    child.stderr!.setEncoding('utf8').on('data', (chunk) => {
+      message = (message + chunk).slice(-4096)
+    })
+    let timeout: NodeJS.Timeout | undefined
+    const cancel = () => {
+      if (child.connected) child.disconnect()
+      timeout = setTimeout(() => child.kill(), 10000)
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const [code] = await once(child, 'close')
+      signal.throwIfAborted()
+      if (code !== 0) throw Error(message.trim() || 'Review render failed')
+      return output
+    } finally {
+      clearTimeout(timeout)
+      signal.removeEventListener('abort', cancel)
+    }
+  }
 }
 
 async function main() {
@@ -150,6 +209,7 @@ async function main() {
       throw Error('Use --limit with proof, warm or status')
     if (v.jobs && command !== 'batch') throw Error('Use --jobs with batch')
     if (v.package && command !== 'init') throw Error('Use --package with init')
+    if (v.capture && command !== 'dev') throw Error('Use --capture with dev')
     if (command === 'master' && v.quality === 'preview') throw Error('Master requires production quality')
     if (command === 'frames' && (v.dense || v.check)) throw Error('Use verify to compare a range')
   }
@@ -235,11 +295,54 @@ async function main() {
   else process.env.SEEK2MP4_GPU_RASTER ??= '0'
   const config = resolve(v.config ?? 'web-film.config.mjs')
   const dir = dirname(config)
+  const controller = new AbortController()
+  if (command === 'render' && process.channel && process.env.WEB_FILM_REVIEW === '1') {
+    // A disconnect is delivered even on Windows, where SIGTERM cannot run cleanup.
+    process.once('disconnect', () => controller.abort())
+    process.channel.unref()
+  }
   const quality = v.quality ?? (command === 'dev' ? 'preview' : 'master')
   if (quality !== 'preview' && quality !== 'master') throw Error('Choose preview or master')
-  const factory = config.endsWith('.json')
-    ? JSON.parse(readFileSync(config, 'utf8'))
-    : (await import(pathToFileURL(config).href)).default
+  const project = config.endsWith('.json')
+    ? { default: JSON.parse(readFileSync(config, 'utf8')) }
+    : await import(pathToFileURL(config).href)
+  function announce(server: Awaited<ReturnType<typeof serveStudio>>, start: number, scene?: string) {
+    const url = new URL(server.url)
+    url.searchParams.set('frame', String(start))
+    if (scene) url.searchParams.set('shot', scene)
+    console.log(
+      v.json
+        ? JSON.stringify({ url: url.href, start, revision: server.initialRevision, shot: scene })
+        : url.href
+    )
+    process.once('SIGINT', server.close)
+    process.once('SIGTERM', server.close)
+  }
+  // The live page owns its clock. Do not run a capture build, browser survey
+  // or an encoder probe before opening an interactive project.
+  if (command === 'dev' && !v.capture && typeof project.studio === 'function') {
+    if (
+      v.frame !== undefined ||
+      v.at !== undefined ||
+      v.frames !== undefined ||
+      v.handles !== undefined ||
+      v.to !== undefined
+    )
+      throw Error('Use dev [shot] --from <frame> for a live starting position')
+    const port = integer(number(v.port) ?? 0, 'port', 0, 65535)
+    const start = integer(number(v.from) ?? 0, 'from', 0)
+    const input: StudioConfig = await project.studio({ dir, variant: v.variant, quality })
+    const server = await serveStudio(input, {
+      dir,
+      variant: v.variant,
+      quality,
+      port,
+      render: project.default ? renderReview(config, v.variant) : undefined,
+    })
+    announce(server, start, v.shot ?? shot)
+    return
+  }
+  const factory = project.default
   const film: Film =
     typeof factory === 'function'
       ? await factory({ quality, variant: v.variant, ...(command === 'audio' ? { audio: true } : {}) })
@@ -309,18 +412,13 @@ async function main() {
   if (v.dense && v.incremental) throw Error('Choose either --dense or --incremental')
   const p = plan(film, selection, opts.segmentSeconds, v.dense)
   if (command === 'dev') {
-    const server = await serveStudio(film, { ...opts, variant: v.variant, port: number(v.port) })
-    const url = server.url + '?frame=' + p.start
-    console.log(
-      v.json
-        ? JSON.stringify({ url, start: p.start, revision: analyze(film, selection, opts).revision })
-        : url
-    )
-    const shutdown = async () => {
-      await server.close()
-    }
-    process.once('SIGINT', shutdown)
-    process.once('SIGTERM', shutdown)
+    const server = await serveStudio(film, {
+      ...opts,
+      variant: v.variant,
+      port: number(v.port),
+      render: renderReview(config, v.variant),
+    })
+    announce(server, p.start)
     return
   }
   if (command === 'plan' && v.changes) {
@@ -390,7 +488,6 @@ async function main() {
       throw Error('Use --jobs with per-job selections and output paths')
     jobs = validateBatch(film, JSON.parse(readFileSync(v.jobs, 'utf8')))
   } else if (v.jobs) throw Error('Use batch for --jobs')
-  const controller = new AbortController()
   const abort = () => controller.abort()
   process.once('SIGINT', abort)
   process.once('SIGTERM', abort)

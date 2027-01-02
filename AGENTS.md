@@ -1,6 +1,6 @@
 # Web Film
 
-For scene work and screening requests follow the [Web Film workflow](skills/web-film/SKILL.md). Use the pinned CLI and machine-readable evidence. Keep the local preview limited to playback and seeking.
+For scene work and screening requests follow the [Web Film workflow](skills/web-film/SKILL.md). Use the pinned CLI and machine-readable evidence. Use Studio for live rehearsal and project-authorized edits. Restrict persistence to validated project callbacks and keep review exports separate from masters.
 
 Read the README before changing the renderer. Keep examples self-contained, original and redistributable. Never include user pages, local paths, caches, outputs or recordings in a change.
 

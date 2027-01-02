@@ -130,6 +130,64 @@ Use `defineStory` from `@finisveld/web-film/story` for a measured edition. Keep 
 
 Use `spliceStory(edited, original, firstBodyShot)` for a new opening with a byte-compatible body. Both configurations must use the same output geometry, clock and identical suffix shot ranges and holds after translation. Ordinary rendering actually samples the original body. A dense comparison samples the edited reader across the join. Run `checkPartitions(film)` to ensure independently reviewed chapters populate the exact master grid.
 
+## Live Studio
+
+Run `web-film dev` and open the private URL it prints. Use `web-film dev opening --from 12` for a local frame offset within a scene. The CLI loads a named `studio` export before the capture factory. A live project paints inside the browser and reports its actual sequence on connection. Playback and scrubbing do not run an encoder or request pixels from the server. The default export remains the capture recipe. Use `dev --capture` for that path, which also supports legacy native projects using the server frame bridge.
+
+### Rehearsal and editing
+
+- Search by chapter, scene label or ID. Click a chapter to jump, double-click to frame its range. A scene can cross a chapter boundary. Choose the arrow to see overlapping scenes.
+- Click the ruler, drag across tracks, or enter seconds or `mm:ss.sss` in the monitor clock. Wheel zoom follows the pointer. Shift-wheel pans. Alt bypasses snapping while scrubbing. Click a track name to fold it. Drag the horizontal divider to resize the timeline.
+- Space plays or pauses. J/K/L shuttle in reverse, stop or move forward. Left/right step one output frame. Up/down visit scene boundaries, with Shift for chapters. Plus and minus zoom, backslash fits the sequence. The backtick expands the monitor.
+- I and O mark an interval with an exclusive end. Toggle Loop to rehearse it. M toggles a session marker. Copy Link returns to the playhead while this server runs. Keep session URLs private.
+- The inspector shows seconds to millisecond precision. Edit a hold or outgoing travel, or drag a scene or camera block's right edge. The next scenes shift. The diamond adds or removes a local property key. Choose linear, smooth or hold interpolation on a key. A project can lock authored scenes or validate edits. Ctrl+Z and Ctrl+Y undo and redo drafts. Ctrl+S writes through the project's save callback, then reloads the saved baseline. Only allowlisted source links open in VS Code.
+- A forward-playing local mix drives picture time. Reverse playback is silent. Studio streams audio with byte ranges and displays 20 ms peaks. Changing durations suspends the previous mix. After saving, the project decides which synchronized tracks are valid.
+- With a capture recipe, choose Render after setting both marks and saving edits. It writes a silent preview under `.web-film/reviews/` and reports its unique path. Use the existing proof, verify and master commands for exact comparisons and finishing.
+
+### Connect an existing web page or component
+
+Use the [3D Web Component example](https://github.com/finisveld/web-film/tree/main/examples/studio) in a source checkout with `npm run build` and `node dist/cli.js dev -c examples/studio/web-film.config.mjs`. Run `npm run test:studio` with Chrome or `BROWSER_PATH` for a disposable edit, save and reload check. The workstation bundles React, Lucide and shadcn/ui controls adapted to its stylesheet. Projects use the independent browser runtime.
+
+```js
+// web-film.config.mjs
+export function studio() {
+  return {
+    name: 'Motion study', width: 1280, height: 720, fps: 30,
+    entry: 'live.mjs', sources: ['live.mjs']
+  }
+}
+```
+
+```js
+// live.mjs
+import { createComponentStudio } from '@finisveld/web-film/studio'
+
+window.filmStudio = createComponentStudio([{
+  id: 'title', label: 'Title', chapter: 'Opening', source: 'live.mjs',
+  hold: 3000,
+  parameters: { angle: { min: -180, max: 180, value: 0,
+    keys: [{ ms: 0, value: -12, ease: 'smooth' }, { ms: 2400, value: 12 }] } },
+  mount() {
+    const title = document.createElement('h1')
+    title.textContent = 'Motion study'
+    title.style.cssText = 'text-align:center;color:orange;font:96px serif'
+    document.body.append(title)
+    return {
+      seek({ parameters }) { title.style.transform = 'rotate(' + parameters.angle + 'deg)' },
+      dispose() { title.remove() }
+    }
+  }
+}])
+```
+
+A component owns its mount, resources and disposal. Sample absolute or local milliseconds, progress and properties on every seek. Use a framework root, DOM, Canvas or 3D renderer. Do not start a second animation clock. Browser entries bundle with esbuild and reload on imported source changes. Additional inputs can go in `watch`. Restart the CLI to change the configuration itself.
+
+For an existing development server, return its loopback `url` instead of `entry` and provide `close` for any server you start. Call `connectStudio(runtime)` from `@finisveld/web-film/studio` inside the development page after layout is ready. The validated parent exchanges time and metadata through a MessageChannel. Keep this bridge out of public pages. Implement `timeline()` and `seek(ms)`. Return duration, ordered chapters and scenes with unique IDs, labels and start milliseconds (`ms`), plus per-scene `hold` and `travel`. Optional tracks carry labels and items with `ms`, `label` and optional `end`. Use `subscribe` for manual navigation only. Keep scroll events triggered by a seek out of that subscription.
+
+The SDK accepts the same configuration in `serveStudio(config,{dir})`. Implement `edit(edits)` to preview all differences from the loaded state, including an empty object to restore it. Provide `getRevision()` and `save(edits,expectedRevision)` for persistence. Validate the entire draft, compare the disk revision, write atomically and return the new revision. A conflicting reload offers draft recovery. Supply synchronized local audio as `{file,label}` entries via `audio` or `getAudio()`. The CLI can call `beforeRender(signal)` to prepare fresh capture inputs.
+
+In the outer window, `webFilm.getTimeline()`, `inspect(id)`, `seek(ms)`, `seekFrame(n)`, `play(rate)`, `pause()`, `subscribe(fn)`, `range(inMs,outMs,loop)`, `edit(edits)`, `save()` and `render()` expose the same operations for automation. Wait for `window.webFilm` before use. Saving reloads the browser. Get the new handle after the page reconnects.
+
 ## Operations for agents and people
 
 Use the same variant, quality, raster mode, encoder, worker count, block length and profile throughout a comparison. Paths in a config resolve against the config directory. CLI output paths resolve against the current directory. The trusted default config is `web-film.config.mjs` and may export a film or a factory accepting `{variant, quality}`. The CLI also accepts a JSON configuration.
@@ -149,7 +207,7 @@ Use the same variant, quality, raster mode, encoder, worker count, block length 
 | `web-film verify title --json` | Fresh reference and decoded comparison of every frame |
 | `web-film batch --jobs jobs.json --json` | Sequential jobs in a shared session |
 | `web-film master --variant en -o .web-film/candidate.mp4` | A validated local delivery file |
-| `web-film dev title --from 12` | A private loopback URL for playback and frame stepping |
+| `web-film dev title --from 12` | Live Studio focused on a scene |
 
 Ranges use zero-based integer frames and an exclusive end. With a shot, offsets are local to that placement. Reports use absolute frames. Handles add samples outside the requested range. Exact shot previews share the master's partition. Arbitrary partial edges require separate independent encodes. A complete hold can reuse its first compatible block, including when a later request begins partway through that hold.
 
@@ -159,7 +217,7 @@ The estimated capture time uses the median observed time per encoded frame for t
 
 Use `warm <shot>` to prepare complete blocks on demand. Warming skips assembly, writes no public file and leaves the change baseline intact. A bounded `warm --changed` selects changed shots with missing blocks. Stop with Ctrl+C and repeat to resume. Use `--batch-size` to bound the work in progress. Automatic encoder selection probes NVENC for the requested geometry and falls back to x264. The detected encoder enters the cache profile. Set `encoding: {qp: 16}` in a film to override the project quantizer for every command.
 
-A proof includes before and difference contact sheets after a comparable earlier proof with the same shot, duration, range, handles and dimensions. A change baseline advances for the shots covered by a completed job. Pin a manifest before collecting important comparison evidence. Inspect motion boundaries in the review clip. The preview server is a convenience for trusted local input, offers no arbitrary file route and stops on Ctrl+C. Use proof images and JSON receipts for automated review.
+A proof includes before and difference contact sheets after a comparable earlier proof with the same shot, duration, range, handles and dimensions. A change baseline advances for the shots covered by a completed job. Pin a manifest before collecting important comparison evidence. Inspect motion boundaries in the review clip. Studio runs trusted local project code, limits file routes to declared resources and stops on Ctrl+C. Use proof images and JSON receipts for automated review.
 
 ### SDK and batch files
 

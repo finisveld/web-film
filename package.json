@@ -30,11 +30,16 @@
     "./browser": {
       "types": "./dist/browser.d.ts",
       "import": "./dist/browser.js"
+    },
+    "./studio": {
+      "types": "./dist/studio-runtime.d.ts",
+      "import": "./dist/studio-runtime.js"
     }
   },
   "files": [
     "dist/*.js",
     "dist/*.d.ts",
+    "dist/studio.css",
     "skills/web-film/SKILL.md",
     "skills/web-film/agents/openai.yaml",
     "examples/clock/index.html",
@@ -43,7 +48,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.studio.json && node scripts/bundle-studio.mjs",
     "bench": "npm run build && node scripts/bench.mjs",
     "setup": "seek2mp4 setup",
     "test": "npm run build && node --test test/*.test.mjs",
@@ -56,16 +61,28 @@
     "check:release": "node scripts/check-release.mjs",
     "test:package": "node scripts/test-package.mjs",
     "test:native": "node --test --test-concurrency=1 test/canvas.integration.mjs test/workers.integration.mjs test/audio-only.integration.mjs",
-    "release:pr": "node scripts/release-pr.mjs"
+    "release:pr": "node scripts/release-pr.mjs",
+    "test:studio": "npm run build && node --test test/studio.browser.mjs"
   },
   "dependencies": {
     "esbuild": "0.28.2"
   },
   "devDependencies": {
     "@changesets/cli": "3.2.0",
+    "@radix-ui/react-separator": "1.2.6",
+    "@radix-ui/react-slot": "1.5.6",
     "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "lucide-react": "1.98.0",
+    "playwright-core": "1.66.1",
     "prettier": "3.6.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "seek2mp4": "0.2.12",
+    "tailwind-merge": "3.7.3",
     "typescript": "6.0.3"
   },
   "repository": {

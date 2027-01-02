@@ -34,7 +34,10 @@ const modules = [
   'cache-cli',
   'contract',
   'studio',
-  'studio-client',
+  'studio-runtime',
+  'studio-component',
+  'studio-live',
+  'studio-media',
   'studio-theme',
   'native-inputs',
   'scaffold',
@@ -47,6 +50,8 @@ const modules = [
 export function allowedPackageFiles() {
   return [
     'package.json',
+    'dist/studio.css',
+    'dist/studio-client.js',
     'README.md',
     'LICENSE',
     'skills/web-film/SKILL.md',
@@ -75,6 +80,7 @@ function checkManifest(packed, local) {
     {
       '.': entry('index'),
       './runtime': entry('runtime'),
+      './studio': entry('studio-runtime'),
       './story': entry('story'),
       './canvas': entry('canvas'),
       './browser': entry('browser'),
