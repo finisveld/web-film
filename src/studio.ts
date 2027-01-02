@@ -72,6 +72,7 @@ async function requestData(req: IncomingMessage) {
   }
   return JSON.parse(Buffer.concat(chunks).toString()) as {
     source?: string
+    editSession?: string
     revision?: string
     edits?: StudioEdits
     from?: number
@@ -116,6 +117,9 @@ export async function serveStudio(input: Film | StudioConfig, options: StudioOpt
   const config = 'frameCount' in input ? undefined : input
   const render = config?.render ?? options.render
   const controller = new AbortController()
+  // Each confirmed tab gets its own single-save permission, separate from
+  // the shared project URL. A read-only client never receives one.
+  const editSessions = new Set<string>()
   let job: Promise<unknown> | undefined
   let capture: Awaited<ReturnType<typeof captureView>> | undefined
   let live: ReturnType<typeof createLive> | undefined
@@ -249,15 +253,31 @@ export async function serveStudio(input: Film | StudioConfig, options: StudioOpt
           })
         }
         if (!live) return reject()
+        if (route === prefix + 'unlock' && live.editable) {
+          const { revision } = await requestData(req)
+          if (revision !== live.revision) return send(plain, 'Project changed. Reload before editing.', 409)
+          const editSession = randomUUID()
+          editSessions.add(editSession)
+          return json({ editSession })
+        }
+        if (route === prefix + 'lock' && live.editable) {
+          const { editSession } = await requestData(req)
+          if (editSession) editSessions.delete(editSession)
+          return json({ locked: true })
+        }
         if (route === prefix + 'save' && live.editable) {
-          const { edits, revision } = await requestData(req)
+          const { edits, revision, editSession } = await requestData(req)
           if (!edits || typeof edits !== 'object' || Array.isArray(edits) || typeof revision !== 'string')
             throw Error('Expected edits and a revision')
+          if (!editSession || !editSessions.has(editSession))
+            return send(plain, 'Unlock editing before saving.', 423)
           const target = live
           return run(async () => {
             if (target.revision !== revision)
               return send(plain, 'Project changed. Reload before saving.', 409)
-            json({ revision: await target.save(edits, revision) })
+            const saved = await target.save(edits, revision)
+            editSessions.delete(editSession)
+            json({ revision: saved })
           })
         }
         if (route === prefix + 'open') {

@@ -64,6 +64,7 @@ async function start() {
     local?: number
     speed: number
     playing: boolean
+    saved: boolean
     zoom: number
     edits: StudioEdits
     revision?: string
@@ -88,6 +89,7 @@ async function start() {
       scene: scene?.id,
       local: player.ms - (scene?.ms ?? 0),
       edits: inspector.edits,
+      saved: inspector.saved,
       revision: p.revision,
       speed: +byId<HTMLSelectElement>('speed').value,
       playing: player.playing,
@@ -129,9 +131,22 @@ async function start() {
     },
     fail
   )
-  inspector = editor(p, stage, player, audio, () => view.build(), notice)
+  const draft = snapshot && Object.keys(snapshot.edits).length ? snapshot.edits : undefined
+  const canRestore =
+    snapshot?.revision === p.revision && stage.edit && stage.timeline.scenes.some((s) => s.editable)
+  inspector = editor(
+    p,
+    stage,
+    player,
+    audio,
+    () => view.build(),
+    notice,
+    canRestore ? draft : undefined,
+    recover
+  )
   view = timelineView(player, audio, {
     timeline: () => stage.timeline,
+    editing: inspector.editing,
     markers: () => markers,
     resize: (scene, key, value) => inspector.change(scene, { [key]: value }),
   })
@@ -172,7 +187,7 @@ async function start() {
     if (
       !player ||
       !isShortcut(e) ||
-      byId<HTMLDialogElement>('keys').open ||
+      document.querySelector('dialog[open]') ||
       e.target instanceof HTMLInputElement ||
       e.target instanceof HTMLSelectElement ||
       e.target instanceof HTMLTextAreaElement
@@ -223,23 +238,25 @@ async function start() {
   if (id && !shot) throw Error('Unknown scene ' + id)
   const time = Number(query.get('ms') ?? (shot?.ms ?? 0) + (Number(query.get('frame') ?? 0) * 1000) / p.fps)
   byId('status').textContent = ''
-  if (snapshot && Object.keys(snapshot.edits).length) {
-    if (snapshot.revision !== p.revision || !(await inspector.apply(snapshot.edits, 'restore'))) {
-      sessionStorage.setItem(slot + ':conflict', JSON.stringify(snapshot))
-      const recovery = document.createElement('button')
-      recovery.textContent = 'Source changed · Download draft'
-      recovery.onclick = () => {
-        const a = document.createElement('a')
-        a.href = URL.createObjectURL(
-          new Blob([JSON.stringify(snapshot.edits, null, 2)], { type: 'application/json' })
-        )
-        a.download = 'studio-edits.json'
-        a.click()
-        setTimeout(() => URL.revokeObjectURL(a.href), 1000)
-      }
-      byId('inspect').after(recovery)
+  function recover() {
+    if (!snapshot) return
+    sessionStorage.setItem(slot + ':conflict', JSON.stringify(snapshot))
+    const recovery = document.createElement('button')
+    recovery.textContent = 'Source changed · Download draft'
+    recovery.onclick = () => {
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(
+        new Blob([JSON.stringify(snapshot.edits, null, 2)], { type: 'application/json' })
+      )
+      a.download = 'studio-edits.json'
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000)
     }
+    byId('inspect').after(recovery)
   }
+  if (draft && !canRestore) recover()
+  else if (draft) notice('Unlock editing to restore your unsaved draft.')
+  else if (snapshot?.saved && snapshot.revision === p.revision) notice('Changes saved. Editing locked.')
   const prior = stage.timeline.scenes.find((s) => s.id === snapshot?.scene)
   const range = snapshot?.range
   player.rangeTo(range?.start, range?.end, range?.loop ?? false)
@@ -270,6 +287,9 @@ async function start() {
       },
       get playing() {
         return player.playing
+      },
+      get editing() {
+        return inspector.editing()
       },
       inspect: (id: string) => structuredClone(stage.timeline.scenes.find((s) => s.id === id)),
       edit: (edits: StudioEdits) => inspector.apply(edits),

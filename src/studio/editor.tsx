@@ -107,6 +107,7 @@ interface InspectorProps {
   scene: StudioScene
   chapter?: string
   editable: boolean
+  locked: boolean
   clock: Clock
   pause: () => void
   change: Edit
@@ -189,42 +190,44 @@ function ParameterControl({ scene, name, param, clock, pause, change }: Paramete
   )
 }
 
-function Inspector({ scene, chapter, editable, change, clock, pause, open }: InspectorProps) {
+function Inspector({ scene, chapter, editable, locked, change, clock, pause, open }: InspectorProps) {
   const { source } = scene
   return (
     <>
       <Property label="Scene ID" value={scene.id} />
       {chapter ? <Property label="Chapter" value={chapter} /> : null}
-      {(['hold', 'travel'] as const).map((key) => {
-        const title = key === 'hold' ? 'Hold' : 'Travel'
-        const read = () => (scene[key] / 1000).toFixed(3)
-        if (!editable) return scene[key] ? <Property key={key} label={title} value={read() + ' s'} /> : null
-        return (
-          <NumberField
-            key={key}
-            label={title + ' (s)'}
-            read={read}
-            min={key === 'hold' ? 0.001 : 0}
-            max={3600}
-            step={0.001}
-            pause={pause}
-            commit={(v) => change(scene, { [key]: Math.round(v * 1000) })}
-          />
-        )
-      })}
-      {editable
-        ? Object.entries(scene.parameters ?? {}).map(([name, param]) => (
-            <ParameterControl
-              key={name}
-              scene={scene}
-              name={name}
-              param={param}
-              clock={clock}
+      <fieldset disabled={locked}>
+        {(['hold', 'travel'] as const).map((key) => {
+          const title = key === 'hold' ? 'Hold' : 'Travel'
+          const read = () => (scene[key] / 1000).toFixed(3)
+          if (!editable) return scene[key] ? <Property key={key} label={title} value={read() + ' s'} /> : null
+          return (
+            <NumberField
+              key={key}
+              label={title + ' (s)'}
+              read={read}
+              min={key === 'hold' ? 0.001 : 0}
+              max={3600}
+              step={0.001}
               pause={pause}
-              change={change}
+              commit={(v) => change(scene, { [key]: Math.round(v * 1000) })}
             />
-          ))
-        : null}
+          )
+        })}
+        {editable
+          ? Object.entries(scene.parameters ?? {}).map(([name, param]) => (
+              <ParameterControl
+                key={name}
+                scene={scene}
+                name={name}
+                param={param}
+                clock={clock}
+                pause={pause}
+                change={change}
+              />
+            ))
+          : null}
+      </fieldset>
       <Separator />
       <Property label="Start" value={stamp(scene.ms)} />
       <Property label="End" value={stamp(scene.ms + scene.hold + scene.travel)} />
@@ -257,7 +260,9 @@ export function editor(
   player: Transport,
   mix: Mixer,
   redraw: () => void,
-  notice: (s: string) => void
+  notice: (s: string) => void,
+  draft: StudioEdits | undefined,
+  recover: () => void
 ) {
   const undo: StudioEdits[] = [],
     redo: StudioEdits[] = []
@@ -265,28 +270,93 @@ export function editor(
   let edits: StudioEdits = {},
     busy = false,
     saving = false,
+    saved = false,
     rendering = false
   let selected: StudioScene | undefined, lastChapter: string | undefined
   const panel = createRoot(byId('inspect')),
     clock = playhead()
   let revision = p.revision ?? ''
-  const dirty = () => Object.keys(edits).length > 0
+  const available = !!stage.edit && base.scenes.some((s) => s.editable)
+  const mode = command('editMode')
+  const dialog = byId<HTMLDialogElement>('unlock')
+  // Never put the permission in a share URL, reload snapshot or project data.
+  let editSession: string | undefined
+  const editing = () => !!editSession
+  const dirty = () => !!draft || Object.keys(edits).length > 0
   const error = (e: unknown) => notice(e instanceof Error ? e.message : String(e))
   function sync() {
-    command('undo').disabled = busy || !undo.length
-    command('redo').disabled = busy || !redo.length
-    command('save').disabled = busy || !dirty() || !p.editable || rendering
-    command('save').classList.toggle('hot', dirty())
+    const locked = !editing()
+    mode.disabled = !available || saving || (locked && busy)
+    mode.classList.toggle('editing', !locked)
+    mode.querySelector('span')!.textContent = !available ? 'Read only' : locked ? 'Unlock' : 'Lock'
+    mode.title = !available ? 'This project is read-only' : locked ? 'Unlock editing' : 'Lock editing'
+    mode.setAttribute('aria-label', mode.title)
+    if (locked && available) mode.setAttribute('aria-haspopup', 'dialog')
+    else mode.removeAttribute('aria-haspopup')
+    command('undo').disabled = locked || busy || !undo.length
+    command('redo').disabled = locked || busy || !redo.length
+    command('save').disabled = locked || busy || !dirty() || !p.editable || rendering
+    command('save').classList.toggle('hot', dirty() && !locked)
     command('render').disabled = busy || dirty() || rendering
-    byId('live').textContent = saving ? 'Saving…' : dirty() ? 'Draft' : p.live ? 'Live' : 'Preview'
+    byId('live').textContent = saving ? 'Saving…' : dirty() ? 'Unsaved' : p.live ? 'Live' : 'Preview'
+    byId('live').classList.toggle('draft', dirty())
     const retimed = base.scenes.some(
       (s) => Object.hasOwn(edits, s.id) && (s.hold !== edits[s.id]!.hold || s.travel !== edits[s.id]!.travel)
     )
     mix.link(!retimed)
     byId('length').textContent = '/ ' + stamp(stage.timeline.duration)
   }
+  function refreshMode() {
+    sync()
+    selected = undefined
+    show(player.ms)
+    redraw()
+  }
+  function lock() {
+    if (!editSession) return
+    if (p.editable) {
+      const body = new Blob([JSON.stringify({ editSession })], { type: 'application/json' })
+      navigator.sendBeacon(p.token + '/lock', body)
+    }
+    editSession = undefined
+    refreshMode()
+  }
+  window.addEventListener('pagehide', lock)
+  mode.onclick = () => {
+    if (editing()) return lock()
+    if (!available || busy) return
+    player.pause()
+    byId('unlockDescription').textContent =
+      (draft ? 'Studio will restore your unsaved draft. ' : '') +
+      (p.editable
+        ? 'Changes stay in this tab until you choose Save. Saving or reloading locks editing again.'
+        : 'You can preview edits in this tab. This project does not support saving. Reloading locks editing again.')
+    dialog.showModal()
+  }
+  command('cancelUnlock').onclick = () => dialog.close()
+  command('confirmUnlock').onclick = async () => {
+    if (!dialog.open || !available || busy || editing()) return
+    dialog.close()
+    busy = true
+    sync()
+    try {
+      editSession = p.editable
+        ? (await request<{ editSession: string }>(p.token + '/unlock', { revision })).editSession
+        : 'preview'
+    } catch (e) {
+      error(e)
+    } finally {
+      busy = false
+      refreshMode()
+    }
+    if (editing() && draft) {
+      const next = draft
+      draft = undefined
+      if (!(await apply(next, 'restore'))) recover()
+    }
+  }
   async function apply(next: StudioEdits, action: 'undo' | 'redo' | 'edit' | 'restore' = 'edit') {
-    if (!stage.edit || busy) return false
+    if (!editing() || !stage.edit || busy) return false
     next = structuredClone(next)
     busy = true
     player.pause()
@@ -333,6 +403,7 @@ export function editor(
     }
   }
   function change(scene: StudioScene, values: Partial<Timing>) {
+    if (!editing()) return
     const original = base.scenes.find((s) => s.id === scene.id)
     if (!original || !scene.editable) return
     const prior = Object.hasOwn(edits, scene.id) ? edits[scene.id] : undefined
@@ -374,10 +445,11 @@ export function editor(
     panel.render(
       scene ? (
         <Inspector
-          key={scene.id}
+          key={scene.id + ':' + editing()}
           scene={scene}
           chapter={chapter?.label}
           editable={!!(scene.editable && stage.edit)}
+          locked={!editing()}
           clock={clock}
           pause={player.pause}
           change={change}
@@ -393,16 +465,19 @@ export function editor(
     if (redo.length) void apply(redo.at(-1)!, 'redo')
   }
   async function save() {
-    if (!dirty() || busy || rendering || !p.editable) return false
+    if (!editing() || !dirty() || busy || rendering || !p.editable) return false
     busy = saving = true
     sync()
     player.pause()
     try {
-      const result = await request<{ revision: string }>(p.token + '/save', { edits, revision })
+      const result = await request<{ revision: string }>(p.token + '/save', { edits, revision, editSession })
       revision = p.revision = result.revision
+      saved = true
       edits = {}
       undo.length = redo.length = 0
-      notice('Saved')
+      editSession = undefined
+      refreshMode()
+      notice('Changes saved. Editing locked.')
       return true
     } catch (e) {
       error(e)
@@ -455,6 +530,7 @@ export function editor(
   command('render').onclick = render
   sync()
   return {
+    editing,
     apply,
     save,
     render,
@@ -464,8 +540,11 @@ export function editor(
     get saving() {
       return saving
     },
+    get saved() {
+      return saved
+    },
     get edits() {
-      return edits
+      return draft ?? edits
     },
   }
 }

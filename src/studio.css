@@ -153,6 +153,28 @@ header strong,
 #name {
   color: #d6dae0;
 }
+#editMode {
+  flex: none;
+  font-size: 13px;
+  padding: 4px 9px;
+  color: #d6dae0;
+}
+#editMode:disabled {
+  opacity: 0.75;
+}
+#editMode.editing {
+  color: var(--hot);
+  background: #362e20;
+  border-color: #765921;
+}
+#editMode svg {
+  width: 14px;
+  height: 14px;
+}
+#editMode:not(.editing) svg:nth-child(2),
+#editMode.editing svg:first-child {
+  display: none;
+}
 .cropped,
 #name {
   overflow: hidden;
@@ -181,6 +203,9 @@ header strong,
   height: 8px;
   border-radius: 50%;
   background: currentColor;
+}
+#live.draft {
+  color: var(--hot);
 }
 #fps {
   white-space: nowrap;
@@ -241,6 +266,20 @@ aside h2 {
 }
 #inspect small {
   display: block;
+}
+#inspect fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+#inspect fieldset:disabled input {
+  opacity: 1;
+  color: #d9dee5;
+  appearance: textfield;
+}
+#inspect fieldset:disabled input::-webkit-inner-spin-button {
+  display: none;
 }
 [data-slot='separator'][data-orientation='horizontal'] {
   height: 1px;
@@ -645,6 +684,33 @@ dialog p {
   justify-content: space-between;
   gap: 12px;
 }
+#unlock {
+  padding: 22px;
+  box-shadow: 0 16px 50px #0007;
+}
+#unlock h2 {
+  font-size: 17px;
+  font-weight: 600;
+  height: auto;
+}
+#unlock h2 svg {
+  color: var(--hot);
+}
+#unlock p {
+  margin: 12px 0 22px;
+  color: #c5cbd3;
+  line-height: 1.55;
+}
+#unlock .row {
+  gap: 10px;
+  justify-content: flex-end;
+}
+#unlock button {
+  padding: 7px 13px;
+}
+#confirmUnlock:hover {
+  background: #ffc454;
+}
 kbd {
   color: var(--hot);
 }
@@ -720,9 +786,9 @@ body.max #monitor {
     --bottom: 44dvh;
     --gutter: 85px;
   }
-  #name,
+  header strong,
   .projectSep,
-  #live,
+  #live:not(.draft),
   #help,
   #copy,
   #bar h2,
@@ -735,8 +801,20 @@ body.max #monitor {
     gap: 2px;
     padding: 0 7px;
   }
-  header strong {
-    font-size: 13px;
+  #live.draft {
+    font-size: 11px;
+    margin-left: 4px;
+  }
+  #live:before,
+  header .sep {
+    display: none;
+  }
+  #name {
+    margin: 0 6px;
+  }
+  #editMode {
+    font-size: 12px;
+    padding: 4px 6px;
   }
   header > svg {
     width: 18px;

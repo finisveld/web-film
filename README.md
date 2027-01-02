@@ -136,6 +136,10 @@ Run `web-film dev` and open the private URL it prints. Use `web-film dev opening
 
 ### Rehearsal and editing
 
+Studio opens read-only. Select **Unlock** beside the project name and confirm **Unlock editing** in the dialog. Cancel or Escape keeps editing locked. Each tab starts locked, including after a reload. Projects with no editable scenes show **Read only**.
+
+**Unsaved** indicates a draft. Select **Lock** to protect it without saving. You can unlock again to continue. If a live source reload interrupts a draft, Studio shows the saved timeline until you confirm again. **Save** writes through the project callback and locks editing again. Playback, navigation, session markers and preview ranges remain available while locked.
+
 - Search by chapter, scene label or ID. Click a chapter to jump, double-click to frame its range. A scene can cross a chapter boundary. Choose the arrow to see overlapping scenes.
 - Click the ruler, drag across tracks, or enter seconds or `mm:ss.sss` in the monitor clock. Wheel zoom follows the pointer. Shift-wheel pans. Alt bypasses snapping while scrubbing. Click a track name to fold it. Drag the horizontal divider to resize the timeline.
 - Space plays or pauses. J/K/L shuttle in reverse, stop or move forward. Left/right step one output frame. Up/down visit scene boundaries, with Shift for chapters. Plus and minus zoom, backslash fits the sequence. The backtick expands the monitor.
@@ -186,7 +190,7 @@ For an existing development server, return its loopback `url` instead of `entry`
 
 The SDK accepts the same configuration in `serveStudio(config,{dir})`. Implement `edit(edits)` to preview all differences from the loaded state, including an empty object to restore it. Provide `getRevision()` and `save(edits,expectedRevision)` for persistence. Validate the entire draft, compare the disk revision, write atomically and return the new revision. A conflicting reload offers draft recovery. Supply synchronized local audio as `{file,label}` entries via `audio` or `getAudio()`. The CLI can call `beforeRender(signal)` to prepare fresh capture inputs.
 
-In the outer window, `webFilm.getTimeline()`, `inspect(id)`, `seek(ms)`, `seekFrame(n)`, `play(rate)`, `pause()`, `subscribe(fn)`, `range(inMs,outMs,loop)`, `edit(edits)`, `save()` and `render()` expose the same operations for automation. Wait for `window.webFilm` before use. Saving reloads the browser. Get the new handle after the page reconnects.
+In the outer window, `webFilm.getTimeline()`, `inspect(id)`, `seek(ms)`, `seekFrame(n)`, `play(rate)`, `pause()`, `subscribe(fn)`, `range(inMs,outMs,loop)`, `edit(edits)`, `save()` and `render()` expose the same operations for automation. Wait for `window.webFilm` before use. Check `webFilm.editing` for the current tab. While locked, `edit()` and `save()` resolve to `false`. Use the same Unlock button and confirmation dialog to enable them. Saving reloads the browser. Get the new handle after the page reconnects.
 
 ## Operations for agents and people
 

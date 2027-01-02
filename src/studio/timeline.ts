@@ -14,6 +14,7 @@ function node(parent: HTMLElement, cls: string, text = '') {
 }
 interface Events {
   timeline: () => StudioTimeline
+  editing: () => boolean
   resize: (scene: StudioScene, key: 'hold' | 'travel', value: number) => void
   markers: () => number[]
 }
@@ -112,7 +113,7 @@ export function timelineView(player: Transport, mix: Mixer, events: Events) {
       focus(start, end)
     }
     b.dataset.start = String(start)
-    if (scene?.editable && w > 20) {
+    if (events.editing() && scene?.editable && w > 20) {
       const edge = document.createElement('span')
       edge.className = 'edge'
       edge.title = 'Drag to adjust ' + (kind === 'camera' ? 'travel' : 'hold')

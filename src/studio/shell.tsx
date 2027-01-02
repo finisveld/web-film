@@ -2,6 +2,8 @@ import { createRoot } from 'react-dom/client'
 import { useEffect } from 'react'
 import {
   Film,
+  Lock,
+  LockOpen,
   List,
   Search,
   Clapperboard,
@@ -38,15 +40,24 @@ function Tool({
   icon: Glyph,
   text,
   alternate: Alt,
+  disabled,
 }: {
   id: string
   label: string
   icon: LucideIcon
   text?: string
   alternate?: LucideIcon
+  disabled?: boolean
 }) {
   return (
-    <Button variant="ghost" size={text ? 'sm' : 'icon'} id={id} title={label} aria-label={label}>
+    <Button
+      variant="ghost"
+      size={text ? 'sm' : 'icon'}
+      id={id}
+      title={label}
+      aria-label={label}
+      disabled={disabled}
+    >
       <Glyph data-icon="inline-start" aria-hidden />
       {Alt && <Alt data-icon="inline-end" aria-hidden />}
       {text && <span>{text}</span>}
@@ -60,13 +71,18 @@ function Header() {
       <strong>Web Film Studio</strong>
       <span className="muted projectSep">/</span>
       <span id="name" />
+      <Button id="editMode" variant="outline" size="sm" disabled>
+        <Lock aria-hidden />
+        <LockOpen aria-hidden />
+        <span>Read only</span>
+      </Button>
       <div className="flex" />
       <span id="live">Connecting</span>
       <span id="fps" />
       <Separator orientation="vertical" className="sep" />
-      <Tool id="undo" label="Undo (Ctrl+Z)" icon={Undo2} />
-      <Tool id="redo" label="Redo (Ctrl+Shift+Z)" icon={Redo2} />
-      <Tool id="save" label="Save timing (Ctrl+S)" icon={Save} />
+      <Tool id="undo" label="Undo (Ctrl+Z)" icon={Undo2} disabled />
+      <Tool id="redo" label="Redo (Ctrl+Shift+Z)" icon={Redo2} disabled />
+      <Tool id="save" label="Save changes (Ctrl+S)" icon={Save} disabled />
       <Tool id="copy" label="Copy link to playhead" icon={Link} />
       <Tool id="help" label="Keyboard shortcuts" icon={Keyboard} />
     </header>
@@ -232,6 +248,21 @@ function Studio({ ready }: { ready: () => void }) {
         </aside>
       </div>
       <Timeline />
+      <dialog id="unlock" aria-labelledby="unlockTitle" aria-describedby="unlockDescription">
+        <h2 id="unlockTitle">
+          <LockOpen aria-hidden />
+          Unlock editing?
+        </h2>
+        <p id="unlockDescription" />
+        <div className="row">
+          <Button id="cancelUnlock" variant="outline">
+            Cancel
+          </Button>
+          <Button id="confirmUnlock" variant="default">
+            Unlock editing
+          </Button>
+        </div>
+      </dialog>
       <dialog id="keys">
         <div className="row">
           <h2 className="flex">Keyboard shortcuts</h2>
